@@ -1,6 +1,8 @@
 pytest>=8.0
 pytest-timeout>=2.3
 moto[s3]>=5.0
+httpx
+python-dotenv
 soundfile
 
 pandas>=2.0
