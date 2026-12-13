@@ -43,11 +43,18 @@ jobs:
           HF_USERNAME: ${{ secrets.HF_USERNAME }}
           SPACE_REPO: ${{ secrets.HF_API_SPACE_REPO }}
         run: |
+          # Snapshot sans historique (HF refuse les binaires, même anciens) ni fichiers binaires
+          rm -rf /tmp/hf_space
+          cp -r API_model_predict /tmp/hf_space
+          cd /tmp/hf_space
+          rm -rf __pycache__ mlflow.db *.pyc *.db test_load_models.ipynb
+          rm -f .env .env.* *.cfg
+
+          git init -b main
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-
-          # Ne pousse que le contenu de API_model_predict/ (Dockerfile + README du Space à la racine)
-          git subtree split --prefix=API_model_predict -b hf-sync-api
+          git add -A
+          git commit -m "Deploy API from ${GITHUB_SHA}"
 
           git remote add hf-space "https://${HF_USERNAME}:${HF_TOKEN}@huggingface.co/spaces/${SPACE_REPO}"
-          git push hf-space hf-sync-api:main --force
+          git push hf-space main --force
