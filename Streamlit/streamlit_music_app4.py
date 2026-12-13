@@ -13,6 +13,7 @@ en attente : un seul bouton load
 # streamlit run .\streamlit_music_app3.py --server.runOnSave true --logger.level=debug
 
 import io
+import time
 import re
 import unicodedata
 import requests
@@ -389,9 +390,22 @@ def calcul_image_pour_CNN(y, sr):
     payload_spectro = {"harmo_file": image_to_base64(img_h), "percu_file": image_to_base64(img_p)}
     return payload_spectro, S_DB
 
+def post_with_retry(url: str, payload: dict, timeout: int = 65, max_retries: int = 4):
+    """POST avec retry/backoff sur 429/502/503/504 (rate limit ou Space HF en réveil)."""
+    resp = None
+    for attempt in range(max_retries + 1):
+        resp = requests.post(url, json=payload, timeout=timeout)
+        if resp.status_code not in (429, 502, 503, 504):
+            break
+        if attempt < max_retries:
+            retry_after = resp.headers.get("Retry-After")
+            delay = float(retry_after) if retry_after and retry_after.isdigit() else 2 ** (attempt + 1)
+            time.sleep(min(delay, 30))
+    return resp
+
 def call_predict_api_CNN(payload_img: dict) -> int:
     try:
-        resp = requests.post(API_MODEL_CNN_URL + 'predict-cnn', json=payload_img)
+        resp = post_with_retry(API_MODEL_CNN_URL + 'predict-cnn', payload_img)
         resp.raise_for_status()
         return resp.json()["prediction"]
     except Exception as e:
@@ -402,7 +416,7 @@ def call_predict_api(list_features_obj: list) -> str:
     num_features = features_df.iloc[0].to_dict()
     payload_f    = {"model_name": "model_dummy", "num_features": num_features}
     try:
-        resp = requests.post(API_URL + 'predict_f', json=payload_f, timeout=65)
+        resp = post_with_retry(API_URL + 'predict_f', payload_f)
         resp.raise_for_status()
         return resp.json()["prediction"][0]     # take first element of list 
     except Exception as e:
@@ -1025,6 +1039,25 @@ for k, v in _defaults.items():
 
 
 # SIDEBAR
+def wake_space(name: str, base_url: str, timeout_s: int = 180) -> bool:
+    """Ping /health jusqu'à réponse de l'API (réveil d'un Space HF endormi)."""
+    base = base_url.rstrip("/") + "/"
+    deadline = time.time() + timeout_s
+    with st.sidebar.status(f"Réveil {name}…", expanded=False) as status:
+        while time.time() < deadline:
+            try:
+                r = requests.get(base + "health", timeout=15)
+                ctype = r.headers.get("content-type", "")
+                # 200 JSON ou 404/405 = l'app tourne ; page HTML 200 / 429 / 5xx = encore en démarrage
+                if (r.status_code == 200 and "json" in ctype) or r.status_code in (404, 405, 422):
+                    status.update(label=f"✅ {name} actif", state="complete")
+                    return True
+            except requests.RequestException:
+                pass
+            time.sleep(5)
+        status.update(label=f"❌ {name} : pas de réponse", state="error")
+    return False
+
 with st.sidebar:
     st.markdown("### ⚙️ Paramètres spectrogramme")
     n_fft = st.selectbox("n_fft", [512, 1024, 2048, 4096, 8192], index=2)
@@ -1032,6 +1065,22 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### 🔗 MLflow")
     mlflow_uri = st.text_input("Adresse MLflow", value=MLFLOW_URI)
+    st.markdown("---")
+    st.markdown("### ⏰ Réveil des Spaces")
+    _spaces = {
+        "MLflow": MLFLOW_URI,
+        "API features": API_URL,
+        "API CNN": API_MODEL_CNN_URL,
+        "API calcul": API_CALCUL_URL,
+    }
+    for _name, _url in _spaces.items():
+        if st.button(f"Réveiller {_name}", key=f"wake_{_name}", disabled=not _url, width='stretch'):
+            wake_space(_name, _url)
+    if st.button("Tout réveiller", key="wake_all", width='stretch'):
+        # MLflow d'abord : l'API features charge le modèle depuis MLflow au démarrage
+        for _name, _url in _spaces.items():
+            if _url:
+                wake_space(_name, _url)
 
 
 # CHARGEMENT PCA (une seule fois par session)

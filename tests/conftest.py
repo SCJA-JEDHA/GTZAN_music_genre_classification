@@ -41,7 +41,7 @@ AWS_REGION = "eu-west-3"
 # ── Chemin vers le script de l'app — À ADAPTER si l'arborescence du repo diffère ──
 APP_PATH = os.environ.get(
     "STREAMLIT_APP_PATH",
-    str(Path(__file__).resolve().parent.parent / "streamlit" / "streamlit_music_app4.py"),
+    str(Path(__file__).resolve().parent.parent / "Streamlit" / "streamlit_music_app4.py"),
 )
 
 TEST_BUCKET = "test-bucket"
@@ -116,8 +116,10 @@ def batch_session(app, tmp_path):
 
     percu_path = tmp_path / "song1_percu.png"
     harmo_path = tmp_path / "song1_harmo.png"
+    disp_path = tmp_path / "song1_spectrog_affichage.png"
     percu_path.write_bytes(b"fake-png")
     harmo_path.write_bytes(b"fake-png")
+    disp_path.write_bytes(b"fake-png")
 
     feats = app.compute_features(y, sr, filename=name)
     feats["user_name"] = "tester"
@@ -133,6 +135,7 @@ def batch_session(app, tmp_path):
     st.session_state.features_user_temp = feats
     st.session_state.spectro_user = pd.DataFrame([{
         "name": name, "spectro_percu": str(percu_path), "spectro_harmo": str(harmo_path),
+        "spectro_disp": str(disp_path),
     }])
     st.session_state.batch_audio_cache = {name: (y, sr)}
     st.session_state.batch_features_cache = {name: feats}
@@ -161,7 +164,7 @@ def _find_repo_root(start: Path) -> Path:
 
 
 REPO_ROOT = _find_repo_root(Path(__file__))
-STREAMLIT_DIR = REPO_ROOT / "streamlit"
+STREAMLIT_DIR = REPO_ROOT / "Streamlit"
 
 if str(STREAMLIT_DIR) not in sys.path:
     sys.path.insert(0, str(STREAMLIT_DIR))

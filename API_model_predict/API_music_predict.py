@@ -312,6 +312,18 @@ Front-End should be able to choose the percentage and to choose whether it's the
 
 MODEL_ID = s_production_model()
 FEATURE_MODEL = mlflow.pyfunc.load_model("models:/" + f"{MODEL_ID}")
+model_dict: Dict[str, Any] = {}
+
+
+@app.get("/")
+async def root():
+    return {"status": "ok", "model": MODEL_ID}
+
+
+@app.get("/health")
+async def health():
+    """Léger, sans appel MLflow : sert au réveil du Space et au monitoring."""
+    return {"status": "ok"}
 
 
 @app.get("/model_list_mlflow")
