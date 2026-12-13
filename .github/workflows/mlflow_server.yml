@@ -34,7 +34,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r tests/requirements-test.txt
-          pip install mlflow==3.5.0 scikit-learn==1.6.1 pandas numpy fastapi
+          pip install mlflow==3.5.0 scikit-learn==1.6.1 pandas numpy fastapi "sqlalchemy>=2.0.41"
 
       - name: Tests composants MLflow (registre, alias, API)
         run: pytest tests/test_mlflow_components.py -v --rootdir=. --timeout=300
