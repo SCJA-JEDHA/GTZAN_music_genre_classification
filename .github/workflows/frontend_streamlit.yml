@@ -19,7 +19,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     env:
-      STREAMLIT_APP_PATH: Streamlit/streamlit_music_app4.py
+      STREAMLIT_APP_PATH: ${{ github.workspace }}/Streamlit/streamlit_music_app4.py
     steps:
       - name: Checkout
         uses: actions/checkout@v4

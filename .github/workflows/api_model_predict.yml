@@ -1,0 +1,53 @@
+name: Sync API model predict vers HF Space
+
+on:
+  push:
+    branches: [main, dev, record_music_prod]
+    paths:
+      - 'API_model_predict/**'
+      - '.github/workflows/api_model_predict.yml'
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # L'API charge le modèle MLflow à l'import : pas de test d'exécution possible en CI
+      - name: Vérifier la syntaxe
+        run: python -m py_compile API_model_predict/API_music_predict.py
+
+      - name: Vérifier que l'image Docker se construit
+        run: docker build -t api-model-predict API_model_predict
+
+  sync:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Push vers le Space HuggingFace
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_USERNAME: ${{ secrets.HF_USERNAME }}
+          SPACE_REPO: ${{ secrets.HF_API_SPACE_REPO }}
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+
+          # Ne pousse que le contenu de API_model_predict/ (Dockerfile + README du Space à la racine)
+          git subtree split --prefix=API_model_predict -b hf-sync-api
+
+          git remote add hf-space "https://${HF_USERNAME}:${HF_TOKEN}@huggingface.co/spaces/${SPACE_REPO}"
+          git push hf-space hf-sync-api:main --force

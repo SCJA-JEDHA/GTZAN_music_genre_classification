@@ -39,10 +39,10 @@ import boto3
 AWS_REGION = "eu-west-3"
 
 # ── Chemin vers le script de l'app — À ADAPTER si l'arborescence du repo diffère ──
-APP_PATH = os.environ.get(
+APP_PATH = os.path.abspath(os.environ.get(
     "STREAMLIT_APP_PATH",
     str(Path(__file__).resolve().parent.parent / "Streamlit" / "streamlit_music_app4.py"),
-)
+))
 
 TEST_BUCKET = "test-bucket"
 TEST_ENV = {

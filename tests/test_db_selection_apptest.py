@@ -17,10 +17,10 @@ from streamlit.testing.v1 import AppTest
 
 from conftest import AWS_REGION, TEST_BUCKET, TEST_DATA_DIR
 
-APP_PATH = os.environ.get(
+APP_PATH = os.path.abspath(os.environ.get(
     "STREAMLIT_APP_PATH",
     str(Path(__file__).resolve().parent.parent / "Streamlit" / "streamlit_music_app4.py"),
-)
+))
 GENRES_PREFIX = "music-database/gtzan-dataset-music-genre-classification/Data/genres_original/"
 
 # genre -> (fichier source dans test_data, nom du morceau dans la base S3)
