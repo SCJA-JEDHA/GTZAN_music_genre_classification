@@ -42,10 +42,11 @@ import base64
 import os
 import tempfile
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 import soundfile as sf
 from dotenv import load_dotenv
 from typing import Tuple, Any
+from audio_pipeline import load_and_validate_audio, validate_audio_duration
 
 load_dotenv()
 
@@ -88,6 +89,7 @@ SPECTRO_USER_PREFIX    = MUSIC_USER_PREFIX + "spectrograms/"  # PNG harmo/percu 
 FEATURES_USER_PREFIX   = MUSIC_USER_PREFIX + "features/"      # 1 CSV features par session
 SPECTRO_CSV_PREFIX     = MUSIC_USER_PREFIX + "spectro/"       # 1 CSV catalogue spectro par session
 MUSIC_FILES_PREFIX     = MUSIC_USER_PREFIX + "music_files/"
+INGESTION_COMMIT_PREFIX = MUSIC_USER_PREFIX + "committed/"
 FEATURES_USER_MERGED_CSV = MUSIC_USER_PREFIX + "features_music_user.csv"  # fusion de tous les CSV /features
 SPECTRO_USER_MERGED_CSV  = MUSIC_USER_PREFIX + "spectro_music_user.csv"   # fusion de tous les CSV /spectro
 BATCH_MAX_WORKERS = 4   # nb de fichiers analysés en parallèle (threads I/O-bound : appels API)
@@ -487,7 +489,11 @@ def _analyze_one_file(name: str, tmp_dir: Path, out_dir: Path, status_q: "queue.
     - status_q reçoit des messages texte consommés par le thread principal pour la barre de progression.
     """
     status_q.put(f"{name} : chargement audio…")
-    y_raw, sr_raw = librosa.load(str(tmp_dir / name), sr=None)
+    y_raw, sr_raw = load_and_validate_audio(
+        str(tmp_dir / name), min_duration=TIME_THRESHOLD + TIME_SEGMENT
+    )
+    y_trimmed = trim_audio(y_raw, sr_raw)
+    validate_audio_duration(y_trimmed, sr_raw, min_duration=TIME_THRESHOLD + TIME_SEGMENT)
     y_seg, sr_seg = preprocess_and_extract_segment(y_raw, sr_raw)
 
     status_q.put(f"{name} : calcul des features + spectrogrammes…")
@@ -528,25 +534,47 @@ def _analyze_one_file(name: str, tmp_dir: Path, out_dir: Path, status_q: "queue.
 def _process_loaded_files(files: list) -> None:
     """Traite les fichiers reçus via [load] : sauvegarde disque, features + CNN, MAJ liste_music."""
     st.session_state.load_locked = True
+    try:
+        _process_loaded_files_inner(files)
+    finally:
+        st.session_state.load_locked = False
+
+
+def _process_loaded_files_inner(files: list) -> None:
+    st.session_state.analysis_errors = []
     if st.session_state.session_id is None:
         st.session_state.session_id = str(uuid.uuid4())
-    st.session_state.date_heure_load = datetime.now()
+    st.session_state.date_heure_load = datetime.now(timezone.utc)
 
     tmp_dir = Path(st.session_state.batch_temp_dir) if st.session_state.batch_temp_dir \
         else Path(tempfile.mkdtemp(prefix="musicai_"))
     st.session_state.batch_temp_dir = str(tmp_dir)
 
     new_names = []
+    original_names = []
+    track_ids = []
     for f in files:
-        raw = f.read()
-        clean_name = _sanitize_filename(f.name)
-        (tmp_dir / clean_name).write_bytes(raw)
-        new_names.append(clean_name)
+        track_id = str(uuid.uuid4())
+        path = tmp_dir / f"{track_id}_{_sanitize_filename(f.name)}"
+        try:
+            path.write_bytes(f.read())
+        except Exception as e:
+            path.unlink(missing_ok=True)
+            st.session_state.analysis_errors.append(f"{f.name} : {e}")
+            continue
+        storage_name = path.name
+        new_names.append(storage_name)
+        original_names.append(f.name)
+        track_ids.append(track_id)
+
+    if not new_names:
+        return
 
     was_empty_before_load = st.session_state.df_user_music_temp.empty
 
     new_rows = pd.DataFrame({
-        "name": new_names, "genre_pred_feat": None,
+        "name": new_names, "original_name": original_names, "track_id": track_ids,
+        "genre_pred_feat": None,
         "genre_pred_CNN": None, "genre_user": None,
     })
     st.session_state.df_user_music_temp = pd.concat(
@@ -558,7 +586,7 @@ def _process_loaded_files(files: list) -> None:
     first_row_highlighted = not was_empty_before_load
 
     liste_ph = st.empty()
-    liste_ph.dataframe(st.session_state.df_user_music_temp, hide_index=True, width='stretch')
+    liste_ph.dataframe(st.session_state.df_user_music_temp.drop(columns=["name", "track_id"]), hide_index=True, width='stretch')
 
     out_dir = tmp_dir / "spectros"
     out_dir.mkdir(exist_ok=True)
@@ -589,7 +617,18 @@ def _process_loaded_files(files: list) -> None:
                 try:
                     r = future.result()
                 except Exception as e:
-                    st.error(f"Erreur lors de l'analyse de {name} : {e}")
+                    idx = st.session_state.df_user_music_temp.index[
+                        st.session_state.df_user_music_temp["name"] == name][0]
+                    original_name = st.session_state.df_user_music_temp.loc[idx, "original_name"]
+                    st.session_state.analysis_errors.append(f"{original_name} : {e}")
+                    if idx < st.session_state.active_row_idx:
+                        st.session_state.active_row_idx -= 1
+                    st.session_state.df_user_music_temp = (
+                        st.session_state.df_user_music_temp.drop(index=idx).reset_index(drop=True)
+                    )
+                    (tmp_dir / name).unlink(missing_ok=True)
+                    for suffix in ("harmo", "percu", "spectrog_affichage"):
+                        (out_dir / f"{Path(name).stem}_{suffix}.png").unlink(missing_ok=True)
                     done += 1
                     progress.progress(done / n_files, text=f"{done}/{n_files} — échec sur {name}")
                     continue
@@ -624,9 +663,11 @@ def _process_loaded_files(files: list) -> None:
 
                 done += 1
                 progress.progress(done / n_files, text=f"{done}/{n_files} analysés — dernier : {r['name']}")
-                liste_ph.dataframe(st.session_state.df_user_music_temp, hide_index=True, width='stretch')
+                liste_ph.dataframe(st.session_state.df_user_music_temp.drop(columns=["name", "track_id"]), hide_index=True, width='stretch')
 
     progress.empty()
+    if st.session_state.df_user_music_temp.empty:
+        st.session_state.active_row_idx = 0
 
 
 def _play_active_row() -> None:
@@ -634,7 +675,9 @@ def _play_active_row() -> None:
     df = st.session_state.df_user_music_temp
     if idx is None or idx >= len(df):
         return
-    name = df.iloc[idx]["name"]
+    row = df.iloc[idx]
+    name = row["name"]
+    display_name = row.get("original_name", name)
     y_seg, sr = st.session_state.batch_audio_cache.get(name, (None, None))
     if y_seg is None:
         fpath = Path(st.session_state.batch_temp_dir) / name
@@ -646,7 +689,7 @@ def _play_active_row() -> None:
     y_out = np.clip(y_seg * volume, -1.0, 1.0).astype(np.float32)
     sf.write(buf, y_out, sr, format="WAV")
     st.session_state.batch_play_audio = buf.getvalue()
-    st.session_state.fig_batch_wave = _fig_to_png(fig_waveform(_y_bytes(y_seg), sr, f"Forme d'onde — {name}"))
+    st.session_state.fig_batch_wave = _fig_to_png(fig_waveform(_y_bytes(y_seg), sr, f"Forme d'onde — {display_name}"))
 
     disp_png = st.session_state.batch_display_spectro_cache.get(name)
     if disp_png is None:
@@ -688,93 +731,98 @@ def _append_df_to_s3_csv(s3_client, bucket: str, key: str, df_new: pd.DataFrame)
     s3_client.put_object(Bucket=bucket, Key=key, Body=csv_buf.getvalue())
 
 
+def _save_one_tagged_row(s3c, row: pd.Series, feats: pd.DataFrame, spectro: pd.DataFrame) -> None:
+    name = row["name"]
+    track_id = row["track_id"]
+    feature_rows = feats[feats["filename"] == name].copy()
+    spectro_rows = spectro[spectro["name"] == name]
+    if len(feature_rows) != 1 or len(spectro_rows) != 1:
+        raise ValueError(f"Données d'analyse incomplètes pour {row['original_name']}")
+    y_seg, sr_seg = st.session_state.batch_audio_cache.get(name, (None, None))
+    if y_seg is None:
+        raise ValueError(f"Audio analysé manquant pour {row['original_name']}")
+
+    image_row = spectro_rows.iloc[0]
+    image_keys = {
+        kind: f"{SPECTRO_USER_PREFIX}{track_id}_{kind}.png"
+        for kind in ("percu", "harmo", "disp")
+    }
+    wav_key = f"{MUSIC_FILES_PREFIX}{track_id}.wav"
+    feature_key = f"{FEATURES_USER_PREFIX}features_track_{track_id}.csv"
+    spectro_key = f"{SPECTRO_CSV_PREFIX}spectro_track_{track_id}.csv"
+    commit_key = f"{INGESTION_COMMIT_PREFIX}{track_id}.json"
+    try:
+        existing = s3c.get_object(Bucket=BUCKET, Key=commit_key)
+    except ClientError as e:
+        if e.response["Error"]["Code"] not in ("NoSuchKey", "404"):
+            raise
+    else:
+        marker = json.loads(existing["Body"].read())
+        if marker != {"track_id": track_id, "features": feature_key, "spectro": spectro_key}:
+            raise ValueError(f"Marqueur d'ingestion incohérent pour {track_id}")
+        return
+    metadata = {
+        "track_id": track_id,
+        "session_id": st.session_state.session_id,
+        "original_name": row["original_name"],
+        "genre_user": row["genre_user"],
+        "genre_pred_feat": row["genre_pred_feat"],
+        "genre_pred_CNN": row["genre_pred_CNN"],
+        "pipeline_version": "1",
+    }
+    for key, value in metadata.items():
+        feature_rows[key] = value
+    feature_rows["label"] = row["genre_user"]
+    spectro_output = pd.DataFrame([{
+        **metadata,
+        "user_name": feature_rows.iloc[0]["user_name"],
+        "date_heure": feature_rows.iloc[0]["date_heure"],
+        "filename": Path(image_keys["disp"]).name,
+        "label": row["genre_user"],
+        "filename_wav": Path(wav_key).name,
+        "path_harmo": image_keys["harmo"],
+        "path_percu": image_keys["percu"],
+        "path": image_keys["disp"],
+        "path_wav": wav_key,
+    }])
+
+    wav_buf = io.BytesIO()
+    sf.write(wav_buf, y_seg, sr_seg, format="WAV")
+    s3c.put_object(Bucket=BUCKET, Key=wav_key, Body=wav_buf.getvalue())
+    for kind, key in image_keys.items():
+        s3c.upload_file(image_row[f"spectro_{kind}"], BUCKET, key)
+    for key, frame in ((feature_key, feature_rows), (spectro_key, spectro_output)):
+        s3c.put_object(Bucket=BUCKET, Key=key, Body=frame.to_csv(index=False).encode("utf-8"))
+    s3c.put_object(
+        Bucket=BUCKET, Key=commit_key,
+        Body=json.dumps({"track_id": track_id, "features": feature_key, "spectro": spectro_key}),
+        ContentType="application/json",
+    )
+
+
 def _save_tagged_rows() -> None:
-    """Envoie les fichiers taggués vers S3 (segment 30s + features + spectrogrammes + catalogues CSV par session), purge la liste."""
+    """Sauvegarde chaque morceau indépendamment et ne purge que les enregistrements terminés."""
     df = st.session_state.df_user_music_temp
     tagged_mask = df["genre_user"].notna() & (df["genre_user"] != "")
     if not tagged_mask.any():
         return
-
-    df_transfer = df[tagged_mask].copy()
-    names_transfer = df_transfer["name"].tolist()
     feats = st.session_state.features_user_temp
     spectro = st.session_state.spectro_user
     tmp_dir = Path(st.session_state.batch_temp_dir)
-    session_id = st.session_state.session_id
-
-    try:
-        s3c = boto3.client('s3')
-
-        # 1) upload — uniquement le segment de 30s analysé (pas le fichier complet)
-        wav_key_by_name = {}
-        for name in names_transfer:
-            y_seg, sr_seg = st.session_state.batch_audio_cache.get(name, (None, None))
-            if y_seg is None:
-                y_raw, sr_raw = librosa.load(str(tmp_dir / name), sr=None)
-                y_seg, sr_seg = preprocess_and_extract_segment(y_raw, sr_raw)
-            wav_buf = io.BytesIO()
-            sf.write(wav_buf, y_seg, sr_seg, format="WAV")
-            s3_audio_key = f"{MUSIC_FILES_PREFIX}{Path(name).stem}.wav"
-            s3c.put_object(Bucket=BUCKET, Key=s3_audio_key, Body=wav_buf.getvalue())
-            wav_key_by_name[name] = s3_audio_key
-
-        # 2) features_user_temp_transfer = left-join avec df_user_music_temp_transfer (sans re-dupliquer 'filename')
-        feats_transfer = feats[feats["filename"].isin(names_transfer)].copy()
-        feats_transfer = feats_transfer.merge(
-            df_transfer.rename(columns={"name": "filename"}),
-            on="filename", how="left"
-        )
-
-        # 3) append dans le CSV features de LA session (1 fichier par session_id -> pas de conflit inter-utilisateurs)
-        feats_csv_key = f"{FEATURES_USER_PREFIX}features_{session_id}.csv"
-        _append_df_to_s3_csv(s3c, BUCKET, feats_csv_key, feats_transfer)
-
-        # 4) upload des spectrogrammes (fichiers image) correspondants : percussif, harmonique, affichage global
-        spectro_transfer = spectro[spectro["name"].isin(names_transfer)].copy()
-        spectro_transfer["spectro_percu_key"] = spectro_transfer["spectro_percu"].apply(
-            lambda p: f"{SPECTRO_USER_PREFIX}{Path(p).name}")
-        spectro_transfer["spectro_harmo_key"] = spectro_transfer["spectro_harmo"].apply(
-            lambda p: f"{SPECTRO_USER_PREFIX}{Path(p).name}")
-        spectro_transfer["spectro_disp_key"] = spectro_transfer["spectro_disp"].apply(
-            lambda p: f"{SPECTRO_USER_PREFIX}{Path(p).name}")
-        for _, r in spectro_transfer.iterrows():
-            s3c.upload_file(r["spectro_percu"], BUCKET, r["spectro_percu_key"])
-            s3c.upload_file(r["spectro_harmo"], BUCKET, r["spectro_harmo_key"])
-            s3c.upload_file(r["spectro_disp"], BUCKET, r["spectro_disp_key"])
-
-        # 5) spectro_user_temp_transfer — format aligné sur le dataset d'entraînement (ds) :
-        #    colonnes minimales ["filename", "label", "filename_wav", "path_harmo", "path_percu", "path", "path_wav"]
-        #    (label = genre_user) + 2 colonnes de métadonnées de prédiction (genre_pred_feat, genre_pred_CNN).
-        #    On stocke les CLÉS S3 (pas les chemins locaux, détruits après la session).
-        spectro_transfer["wav_key"] = spectro_transfer["name"].map(wav_key_by_name)
-        spectro_joined = spectro_transfer.rename(columns={"name": "nom_fichier"}).merge(
-            df_transfer.rename(columns={"name": "nom_fichier"}),
-            on="nom_fichier", how="left"
-        )
-        spectro_user_temp_transfer = pd.DataFrame({
-            "filename":        spectro_joined["spectro_disp_key"].apply(lambda k: Path(k).name),
-            "label":           spectro_joined["genre_user"],
-            "filename_wav":    spectro_joined["wav_key"].apply(lambda k: Path(k).name),
-            "path_harmo":      spectro_joined["spectro_harmo_key"],
-            "path_percu":      spectro_joined["spectro_percu_key"],
-            "path":            spectro_joined["spectro_disp_key"],
-            "path_wav":        spectro_joined["wav_key"],
-            "genre_pred_feat": spectro_joined["genre_pred_feat"],
-            "genre_pred_CNN":  spectro_joined["genre_pred_CNN"],
-        })
-
-        # 6) append dans le CSV spectro de LA session
-        spectro_csv_key = f"{SPECTRO_CSV_PREFIX}spectro_{session_id}.csv"
-        _append_df_to_s3_csv(s3c, BUCKET, spectro_csv_key, spectro_user_temp_transfer)
-
-    except Exception as e:
-        st.error(f"Erreur lors de la sauvegarde S3 : {e}")
+    names_transfer = []
+    s3c = boto3.client("s3")
+    for _, row in df[tagged_mask].iterrows():
+        try:
+            _save_one_tagged_row(s3c, row, feats, spectro)
+        except Exception as e:
+            st.error(f"Erreur lors de la sauvegarde de {row['original_name']} : {e}. Réessayez.")
+            break
+        names_transfer.append(row["name"])
+    if not names_transfer:
         return
 
-    # 5) succès -> purge des lignes sauvegardées (mémoire + disque)
     spectro_transfer_paths = spectro[spectro["name"].isin(names_transfer)]
-
-    st.session_state.df_user_music_temp = df[~tagged_mask].reset_index(drop=True)
+    st.session_state.df_user_music_temp = df[~df["name"].isin(names_transfer)].reset_index(drop=True)
     st.session_state.features_user_temp = feats[~feats["filename"].isin(names_transfer)].reset_index(drop=True)
     st.session_state.spectro_user = spectro[~spectro["name"].isin(names_transfer)].reset_index(drop=True)
 
@@ -812,20 +860,29 @@ def _save_tagged_rows() -> None:
     st.success(f"{len(names_transfer)} fichier(s) sauvegardé(s) sur S3 (utilisateur : {st.session_state.user_name}).")
 
 
+def _is_committed_csv(s3_client, key: str) -> bool:
+    match = re.fullmatch(r"(?:features|spectro)_track_([0-9a-f-]{36})\.csv", Path(key).name)
+    if not match:
+        return True
+    try:
+        s3_client.head_object(Bucket=BUCKET, Key=f"{INGESTION_COMMIT_PREFIX}{match.group(1)}.json")
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("404", "NoSuchKey"):
+            return False
+        raise
+    return True
+
+
 def merge_session_csvs(s3_client, prefix: str, merged_key: str) -> int:
     """
-    Fusionne a posteriori tous les CSV par session stockés sous `prefix` (un fichier
-    par session_id, écrit par _save_tagged_rows) en un seul catalogue `merged_key`.
-    Sans risque de conflit d'écriture concurrente : chaque session n'écrit que dans
-    son propre fichier ; seule cette fusion réécrit le fichier consolidé, à exécuter
-    ponctuellement (bouton d'admin ci-dessous, tâche planifiée, etc.).
-    Retourne le nombre de fichiers de session fusionnés.
+    Fusionne les CSV historiques et les CSV par morceau dont le marqueur existe.
+    À exécuter ponctuellement : deux fusions simultanées réécrivent le même catalogue.
     """
     keys = []
     paginator = s3_client.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=BUCKET, Prefix=prefix):
         for obj in page.get("Contents", []):
-            if obj["Key"].endswith(".csv"):
+            if obj["Key"].endswith(".csv") and _is_committed_csv(s3_client, obj["Key"]):
                 keys.append(obj["Key"])
     if not keys:
         return 0
@@ -988,7 +1045,8 @@ with head_col2:
         help="please write your user name",
     )
 st.divider()
-_render_admin_sidebar()
+if os.getenv("ENABLE_CATALOG_ADMIN", "").lower() == "true":
+    _render_admin_sidebar()
 
 
 
@@ -1018,11 +1076,12 @@ _defaults = {
     "user_name": "",
     "session_id": None,
     "date_heure_load": None,
-    "df_user_music_temp": pd.DataFrame(columns=["name", "genre_pred_feat", "genre_pred_CNN", "genre_user"]),
+    "df_user_music_temp": pd.DataFrame(columns=["name", "original_name", "track_id", "genre_pred_feat", "genre_pred_CNN", "genre_user"]),
     "features_user_temp": pd.DataFrame(),
     "spectro_user": pd.DataFrame(columns=["name", "spectro_percu", "spectro_harmo"]),
     "batch_temp_dir": None,
     "load_locked": False,
+    "analysis_errors": [],
     "show_uploader": False,
     "active_row_idx": 0,
     "batch_audio_cache": {},
@@ -1036,6 +1095,12 @@ _defaults = {
 for k, v in _defaults.items():
     if k not in st.session_state:
         st.session_state[k] = v
+
+_pending = st.session_state.df_user_music_temp
+if "original_name" not in _pending.columns:
+    _pending["original_name"] = _pending["name"]
+if "track_id" not in _pending.columns:
+    _pending["track_id"] = [str(uuid.uuid4()) for _ in range(len(_pending))]
 
 
 # SIDEBAR
@@ -1139,7 +1204,9 @@ def _render_liste_music():
         height=int((min(len(df), M_DISPLAY_ROWS) + 1) * 35 + 3),
         width='stretch', hide_index=True,
         column_config={
-            "name":            st.column_config.TextColumn("Fichier", width="medium"),   # ≈ 15 caractères
+            "name":            None,
+            "track_id":        None,
+            "original_name":   st.column_config.TextColumn("Fichier", width="medium"),
             "genre_pred_feat": st.column_config.TextColumn("Genre (feat.)", width="small"),  # ≈ 8 caractères
             "genre_pred_CNN":  st.column_config.TextColumn("Genre (CNN)",   width="small"),
             "genre_user":      st.column_config.TextColumn("Genre (user)",  width="small"),
@@ -1148,21 +1215,22 @@ def _render_liste_music():
 
     if 0 <= active_idx < len(df):
         row = df.iloc[active_idx]
+        track_id = row["track_id"]
         played = st.session_state.get("_active_played", False)
         default_genre = row["genre_pred_CNN"] if row["genre_pred_CNN"] in LIST_GENRES else LIST_GENRES[0]
 
         c_select, c_confirm = st.columns([3, 1])
         with c_select:
             genre_choice = st.selectbox(
-                f"Genre corrigé — {row['name']}",
+                f"Genre corrigé — {row.get('original_name', row['name'])}",
                 LIST_GENRES,
                 index=LIST_GENRES.index(default_genre),
-                key=f"genre_user_select_{active_idx}_{st.session_state.session_id}",
+                key=f"genre_user_select_{track_id}",
                 disabled=not played,
             )
         with c_confirm:
             st.markdown("<div style='height:1.6rem'></div>", unsafe_allow_html=True)
-            if st.button("✔ Valider", key=f"btn_valider_genre_{active_idx}_{st.session_state.session_id}",
+            if st.button("✔ Valider", key=f"btn_valider_genre_{track_id}",
                           disabled=not played, width='stretch'):
                 st.session_state.df_user_music_temp.loc[active_idx, "genre_user"] = genre_choice
                 st.session_state.predicted_genre = _effective_genre(st.session_state.df_user_music_temp.loc[active_idx])
@@ -1174,6 +1242,9 @@ def _render_liste_music():
 
 def _ctrl_my():
     st.markdown('<div class="section-title">🎙 Vos musiques (batch)</div>', unsafe_allow_html=True)
+    st.caption("Après validation et sauvegarde, le segment analysé, le nom saisi et les résultats sont stockés sur S3.")
+    for error in st.session_state.analysis_errors:
+        st.warning(f"Analyse impossible : {error}")
 
     load_disabled = (
         not st.session_state.user_name.strip()
@@ -1211,11 +1282,13 @@ def _ctrl_my():
     if st.session_state.show_uploader:
         k = _remaining_slots()
         files = st.file_uploader(
-            f"Sélectionnez jusqu'à {k} fichier(s) audio (.wav / .mp3 / .ogg / .flac)",
+            f"Sélectionnez jusqu'à {k} fichier(s) audio (.wav / .mp3 / .ogg / .flac) d'au moins 45 s après retrait des silences en début et fin. Le segment 15–45 s sera analysé.",
             type=["wav", "mp3", "ogg", "flac"], accept_multiple_files=True, key="batch_uploader",
         )
         if files:
             _process_loaded_files(files[:k])
+            if len(files) > k:
+                st.session_state.analysis_errors.append(f"Seuls les {k} premiers fichiers ont été analysés.")
             st.session_state.show_uploader = False
             st.rerun()
 
