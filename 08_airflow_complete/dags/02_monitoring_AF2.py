@@ -29,6 +29,10 @@ OUTPUT_KEY_SPECTRO = "MUSIC_USER/output/concatenated_spectro2.csv"
 
 
 OUTPUT_MONITORING = "MUSIC_USER/monitoring"
+MLFLOW_MONITORING_EXPERIMENT = "music_monitoring"
+MIN_CURRENT_ROWS = 20        # en dessous, trop peu de morceaux utilisateur pour mesurer un drift
+N_LAST_ROWS = 100            # fenêtre glissante des derniers morceaux analysés
+GITHUB_TRAIN_WORKFLOW = "train_model.yml"
 FEATURE_COLUMNS = [    # tes 57 colonnes numériques GTZAN
     'chroma_stft_mean', 'chroma_stft_var',
     'rms_mean', 'rms_var', 
@@ -62,33 +66,28 @@ FEATURE_COLUMNS = [    # tes 57 colonnes numériques GTZAN
 ]
 
 def _load_reference(s3):
-    #s3 = boto3.client("s3")
     obj = s3.get_object(Bucket=S3_BUCKET, Key=REFERENCE_CSV_PATH)
-    return pd.read_csv(io.BytesIO(obj["Body"].read())).to_dict()
+    df = pd.read_csv(io.BytesIO(obj["Body"].read()))
+    return df[FEATURE_COLUMNS].to_dict()
 
 def _load_recent_batches(s3):
-    """Agrège les features loguées par Streamlit sur les dernières 24h."""
-    #s3 = boto3.client("s3")
-    cutoff = datetime.now().strftime("%Y%m%d")
-    obj = s3.get_object(Bucket=S3_BUCKET, Key= OUTPUT_KEY_FEATURES)
-    df_features = pd.read_csv(io.BytesIO(obj["Body"].read()) )
-    # filter last recent period of last 100 lines
-    
-    df_last100 = df_features.tail(100)
-    # objs = s3.list_objects_v2(Bucket=S3_BUCKET, Prefix=f"monitoring/batches/{cutoff}")
-    # dfs = []
-    # for o in objs.get("Contents", []):
-    #     data = s3.get_object(Bucket=S3_BUCKET, Key=o["Key"])["Body"].read()
-    #     dfs.append(pd.read_parquet(io.BytesIO(data)))
-    # return pd.concat(dfs, ignore_index=True).to_dict() if dfs else {}
-    return df_last100.to_dict() if not df_last100.empty else {}
+    """Features des derniers morceaux uploadés par les utilisateurs (sortie du DAG 01b)."""
+    obj = s3.get_object(Bucket=S3_BUCKET, Key=OUTPUT_KEY_FEATURES)
+    df_features = pd.read_csv(io.BytesIO(obj["Body"].read()))
+    missing = [c for c in FEATURE_COLUMNS if c not in df_features.columns]
+    if missing:
+        raise ValueError(f"Colonnes GTZAN manquantes dans {OUTPUT_KEY_FEATURES} : {missing[:5]}...")
+    df_last = df_features[FEATURE_COLUMNS].dropna().tail(N_LAST_ROWS)
+    return df_last.to_dict() if not df_last.empty else {}
 
 def _run_drift_check(s3,reference: dict, current: dict) -> dict:
     reference_df = pd.DataFrame(reference)[FEATURE_COLUMNS]
-    current_df = pd.DataFrame(current)[FEATURE_COLUMNS]
+    current_df = pd.DataFrame(current)
 
-    if current_df.empty:
-        return {"all_passed": True, "skipped": True}
+    if len(current_df) < MIN_CURRENT_ROWS:
+        print(f"Seulement {len(current_df)} morceau(x) récent(s) (< {MIN_CURRENT_ROWS}) : drift non évalué")
+        return {"all_passed": True, "skipped": True, "n_current": len(current_df)}
+    current_df = current_df[FEATURE_COLUMNS]
 
     # ancien code evidently 0.4.2 :
     # tests = TestSuite(tests=[TestShareOfDriftedColumns(lt=0.3)])
@@ -158,19 +157,25 @@ def _run_drift_check(s3,reference: dict, current: dict) -> dict:
         "drifted_columns": count,
         "drift_share": share,
         "threshold": threshold,
+        "n_current": len(current_df),
+        "report_path": "/tmp/drift_report.html",
     }
 
 
-    
-
 def _log_to_mlflow(summary: dict):
-    """Cohérent with tracking MLflow existing on HF Spaces 
-    (client mlflow-skinny).
-    """
+    """Trace le contrôle de drift dans MLflow (Space HF)."""
     import mlflow
     mlflow.set_tracking_uri(os.environ["MLFLOW_URI"])
+    mlflow.set_experiment(MLFLOW_MONITORING_EXPERIMENT)
     with mlflow.start_run(run_name="drift_check"):
         mlflow.log_metric("all_tests_passed", int(summary.get("all_passed", True)))
+        mlflow.log_metric("skipped", int(summary.get("skipped", False)))
+        mlflow.log_metric("n_current", summary.get("n_current", 0))
+        for key in ("drifted_columns", "drift_share", "threshold"):
+            if key in summary:
+                mlflow.log_metric(key, summary[key])
+        if summary.get("report_path") and os.path.exists(summary["report_path"]):
+            mlflow.log_artifact(summary["report_path"])
         mlflow.set_tag("trigger_source", "airflow_monitoring")
 
 def _decide(summary: dict) -> str:
@@ -179,7 +184,25 @@ def _decide(summary: dict) -> str:
     return "trigger_retrain" if not summary["all_passed"] else "no_action"
 
 def _trigger_retrain():
-    print("Drift détecté sur les features GTZAN → retrain nécessaire")
+    """Lance le workflow GitHub Actions d'entraînement (train_model.yml) : le modèle
+    est entraîné puis promu en production seulement s'il dépasse le modèle actuel."""
+    import requests
+
+    repo = os.getenv("GITHUB_REPO")      # ex. "SCJA-JEDHA/GTZAN_music_genre_classification"
+    token = os.getenv("GITHUB_TOKEN")    # token avec le droit "actions: write"
+    ref = os.getenv("GITHUB_REF_TRAIN", "main")
+    if not repo or not token:
+        print("Drift détecté, mais GITHUB_REPO / GITHUB_TOKEN absents : retrain à lancer à la main")
+        return
+
+    resp = requests.post(
+        f"https://api.github.com/repos/{repo}/actions/workflows/{GITHUB_TRAIN_WORKFLOW}/dispatches",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+        json={"ref": ref},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    print(f"Drift détecté → workflow {GITHUB_TRAIN_WORKFLOW} lancé sur {repo}@{ref}")
 
 def _no_action():
     print("Pas de drift significatif")
