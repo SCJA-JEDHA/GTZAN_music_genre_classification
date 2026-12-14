@@ -2,12 +2,20 @@
 MusicAI — Analyse & Classification de Genre Musical
 Streamlit app : sélection base GTZAN, upload audio, prédiction SVM + CNN,
 recommandations PCA et visualisations waveform / spectrogramme.
+update of 18 juillet 26 
+update des formats des spectro**.csv pour matcher avec train_CNN
+formats FLAC acceptés 
+
+en attente : un seul bouton load
 """
 # developped in streamlit==1.58.0
 # to launch the streamlit in local : 
 # streamlit run .\streamlit_music_app3.py --server.runOnSave true --logger.level=debug
 
 import io
+import time
+import re
+import unicodedata
 import requests
 import concurrent.futures as cf
 import queue
@@ -68,6 +76,7 @@ LIST_GENRES = [
     'blues','classical','country','disco','hiphop',
     'jazz','metal','pop','reggae','rock'
 ]
+# commentaire  
 
 # CONFIG — MODE BATCH (colonne 2)
 N_MUSIC_FILES   = 20                          # nb max de fichiers en file d'attente
@@ -78,6 +87,7 @@ MUSIC_USER_PREFIX      = "MUSIC_USER/"                       # préfixe S3 des m
 SPECTRO_USER_PREFIX    = MUSIC_USER_PREFIX + "spectrograms/"  # PNG harmo/percu (CNN)
 FEATURES_USER_PREFIX   = MUSIC_USER_PREFIX + "features/"      # 1 CSV features par session
 SPECTRO_CSV_PREFIX     = MUSIC_USER_PREFIX + "spectro/"       # 1 CSV catalogue spectro par session
+MUSIC_FILES_PREFIX     = MUSIC_USER_PREFIX + "music_files/"
 FEATURES_USER_MERGED_CSV = MUSIC_USER_PREFIX + "features_music_user.csv"  # fusion de tous les CSV /features
 SPECTRO_USER_MERGED_CSV  = MUSIC_USER_PREFIX + "spectro_music_user.csv"   # fusion de tous les CSV /spectro
 BATCH_MAX_WORKERS = 4   # nb de fichiers analysés en parallèle (threads I/O-bound : appels API)
@@ -380,9 +390,22 @@ def calcul_image_pour_CNN(y, sr):
     payload_spectro = {"harmo_file": image_to_base64(img_h), "percu_file": image_to_base64(img_p)}
     return payload_spectro, S_DB
 
+def post_with_retry(url: str, payload: dict, timeout: int = 65, max_retries: int = 4):
+    """POST avec retry/backoff sur 429/502/503/504 (rate limit ou Space HF en réveil)."""
+    resp = None
+    for attempt in range(max_retries + 1):
+        resp = requests.post(url, json=payload, timeout=timeout)
+        if resp.status_code not in (429, 502, 503, 504):
+            break
+        if attempt < max_retries:
+            retry_after = resp.headers.get("Retry-After")
+            delay = float(retry_after) if retry_after and retry_after.isdigit() else 2 ** (attempt + 1)
+            time.sleep(min(delay, 30))
+    return resp
+
 def call_predict_api_CNN(payload_img: dict) -> int:
     try:
-        resp = requests.post(API_MODEL_CNN_URL + 'predict-cnn', json=payload_img)
+        resp = post_with_retry(API_MODEL_CNN_URL + 'predict-cnn', payload_img)
         resp.raise_for_status()
         return resp.json()["prediction"]
     except Exception as e:
@@ -393,7 +416,7 @@ def call_predict_api(list_features_obj: list) -> str:
     num_features = features_df.iloc[0].to_dict()
     payload_f    = {"model_name": "model_dummy", "num_features": num_features}
     try:
-        resp = requests.post(API_URL + 'predict_f', json=payload_f, timeout=65)
+        resp = post_with_retry(API_URL + 'predict_f', payload_f)
         resp.raise_for_status()
         return resp.json()["prediction"][0]     # take first element of list 
     except Exception as e:
@@ -440,6 +463,21 @@ def _effective_genre(row: pd.Series) -> str:
             return val
     return "—"
 
+def _sanitize_filename(filename: str) -> str:
+    """Nettoie un nom de fichier uploadé pour un usage sûr comme clé S3 et comme valeur
+    dans les colonnes filename/filename_wav des CSV : supprime les accents/diacritiques,
+    remplace espaces et caractères spéciaux par des underscores. Conserve l'extension
+    d'origine (en minuscules). Ex: "Mon Morceau (été) 2.wav" -> "Mon_Morceau_ete_2.wav"
+    """
+    stem, ext = Path(filename).stem, Path(filename).suffix.lower()
+    # Décompose les caractères accentués puis retire les diacritiques (é -> e, à -> a…)
+    stem = unicodedata.normalize("NFKD", stem).encode("ascii", "ignore").decode("ascii")
+    # Remplace tout ce qui n'est pas alphanumérique/tiret/underscore par un underscore
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", stem).strip("_")
+    if not stem:
+        stem = "fichier"
+    return f"{stem}{ext}"
+
 def _analyze_one_file(name: str, tmp_dir: Path, out_dir: Path, status_q: "queue.Queue") -> dict:
     """
     Traitement complet d'UN fichier, conçu pour tourner dans un thread :
@@ -483,6 +521,7 @@ def _analyze_one_file(name: str, tmp_dir: Path, out_dir: Path, status_q: "queue.
         "feats_df": feats_df,
         "genre_feat": genre_feat, "genre_cnn": genre_cnn,
         "harmo_path": str(harmo_path), "percu_path": str(percu_path),
+        "disp_path": str(disp_path),
         "disp_spect_png": disp_spect_png,
     }
 
@@ -500,8 +539,9 @@ def _process_loaded_files(files: list) -> None:
     new_names = []
     for f in files:
         raw = f.read()
-        (tmp_dir / f.name).write_bytes(raw)
-        new_names.append(f.name)
+        clean_name = _sanitize_filename(f.name)
+        (tmp_dir / clean_name).write_bytes(raw)
+        new_names.append(clean_name)
 
     was_empty_before_load = st.session_state.df_user_music_temp.empty
 
@@ -571,7 +611,7 @@ def _process_loaded_files(files: list) -> None:
                 st.session_state.spectro_user = pd.concat([
                     st.session_state.spectro_user,
                     pd.DataFrame([{"name": r["name"], "spectro_percu": r["percu_path"],
-                                    "spectro_harmo": r["harmo_path"]}])
+                                    "spectro_harmo": r["harmo_path"], "spectro_disp": r["disp_path"]}])
                 ], ignore_index=True)
 
                 st.session_state.batch_display_spectro_cache[r["name"]] = r["disp_spect_png"]
@@ -666,6 +706,7 @@ def _save_tagged_rows() -> None:
         s3c = boto3.client('s3')
 
         # 1) upload — uniquement le segment de 30s analysé (pas le fichier complet)
+        wav_key_by_name = {}
         for name in names_transfer:
             y_seg, sr_seg = st.session_state.batch_audio_cache.get(name, (None, None))
             if y_seg is None:
@@ -673,8 +714,9 @@ def _save_tagged_rows() -> None:
                 y_seg, sr_seg = preprocess_and_extract_segment(y_raw, sr_raw)
             wav_buf = io.BytesIO()
             sf.write(wav_buf, y_seg, sr_seg, format="WAV")
-            s3_audio_key = f"{MUSIC_USER_PREFIX}{Path(name).stem}.wav"
+            s3_audio_key = f"{MUSIC_FILES_PREFIX}{Path(name).stem}.wav"
             s3c.put_object(Bucket=BUCKET, Key=s3_audio_key, Body=wav_buf.getvalue())
+            wav_key_by_name[name] = s3_audio_key
 
         # 2) features_user_temp_transfer = left-join avec df_user_music_temp_transfer (sans re-dupliquer 'filename')
         feats_transfer = feats[feats["filename"].isin(names_transfer)].copy()
@@ -687,24 +729,39 @@ def _save_tagged_rows() -> None:
         feats_csv_key = f"{FEATURES_USER_PREFIX}features_{session_id}.csv"
         _append_df_to_s3_csv(s3c, BUCKET, feats_csv_key, feats_transfer)
 
-        # 4) upload des spectrogrammes (fichiers image) correspondants
+        # 4) upload des spectrogrammes (fichiers image) correspondants : percussif, harmonique, affichage global
         spectro_transfer = spectro[spectro["name"].isin(names_transfer)].copy()
         spectro_transfer["spectro_percu_key"] = spectro_transfer["spectro_percu"].apply(
             lambda p: f"{SPECTRO_USER_PREFIX}{Path(p).name}")
         spectro_transfer["spectro_harmo_key"] = spectro_transfer["spectro_harmo"].apply(
             lambda p: f"{SPECTRO_USER_PREFIX}{Path(p).name}")
+        spectro_transfer["spectro_disp_key"] = spectro_transfer["spectro_disp"].apply(
+            lambda p: f"{SPECTRO_USER_PREFIX}{Path(p).name}")
         for _, r in spectro_transfer.iterrows():
             s3c.upload_file(r["spectro_percu"], BUCKET, r["spectro_percu_key"])
             s3c.upload_file(r["spectro_harmo"], BUCKET, r["spectro_harmo_key"])
+            s3c.upload_file(r["spectro_disp"], BUCKET, r["spectro_disp_key"])
 
-        # 5) spectro_user_temp_transfer = left-join avec df_user_music_temp_transfer (clé nom_fichier)
-        #    -> on stocke la CLÉ S3 (pas le chemin local, détruit après la session)
-        spectro_user_temp_transfer = spectro_transfer[["name", "spectro_percu_key", "spectro_harmo_key"]].rename(
-            columns={"name": "nom_fichier", "spectro_percu_key": "spectro_percu", "spectro_harmo_key": "spectro_harmo"}
-        ).merge(
+        # 5) spectro_user_temp_transfer — format aligné sur le dataset d'entraînement (ds) :
+        #    colonnes minimales ["filename", "label", "filename_wav", "path_harmo", "path_percu", "path", "path_wav"]
+        #    (label = genre_user) + 2 colonnes de métadonnées de prédiction (genre_pred_feat, genre_pred_CNN).
+        #    On stocke les CLÉS S3 (pas les chemins locaux, détruits après la session).
+        spectro_transfer["wav_key"] = spectro_transfer["name"].map(wav_key_by_name)
+        spectro_joined = spectro_transfer.rename(columns={"name": "nom_fichier"}).merge(
             df_transfer.rename(columns={"name": "nom_fichier"}),
             on="nom_fichier", how="left"
         )
+        spectro_user_temp_transfer = pd.DataFrame({
+            "filename":        spectro_joined["spectro_disp_key"].apply(lambda k: Path(k).name),
+            "label":           spectro_joined["genre_user"],
+            "filename_wav":    spectro_joined["wav_key"].apply(lambda k: Path(k).name),
+            "path_harmo":      spectro_joined["spectro_harmo_key"],
+            "path_percu":      spectro_joined["spectro_percu_key"],
+            "path":            spectro_joined["spectro_disp_key"],
+            "path_wav":        spectro_joined["wav_key"],
+            "genre_pred_feat": spectro_joined["genre_pred_feat"],
+            "genre_pred_CNN":  spectro_joined["genre_pred_CNN"],
+        })
 
         # 6) append dans le CSV spectro de LA session
         spectro_csv_key = f"{SPECTRO_CSV_PREFIX}spectro_{session_id}.csv"
@@ -982,6 +1039,25 @@ for k, v in _defaults.items():
 
 
 # SIDEBAR
+def wake_space(name: str, base_url: str, timeout_s: int = 180) -> bool:
+    """Ping /health jusqu'à réponse de l'API (réveil d'un Space HF endormi)."""
+    base = base_url.rstrip("/") + "/"
+    deadline = time.time() + timeout_s
+    with st.sidebar.status(f"Réveil {name}…", expanded=False) as status:
+        while time.time() < deadline:
+            try:
+                r = requests.get(base + "health", timeout=15)
+                ctype = r.headers.get("content-type", "")
+                # 200 JSON ou 404/405 = l'app tourne ; page HTML 200 / 429 / 5xx = encore en démarrage
+                if (r.status_code == 200 and "json" in ctype) or r.status_code in (404, 405, 422):
+                    status.update(label=f"✅ {name} actif", state="complete")
+                    return True
+            except requests.RequestException:
+                pass
+            time.sleep(5)
+        status.update(label=f"❌ {name} : pas de réponse", state="error")
+    return False
+
 with st.sidebar:
     st.markdown("### ⚙️ Paramètres spectrogramme")
     n_fft = st.selectbox("n_fft", [512, 1024, 2048, 4096, 8192], index=2)
@@ -989,6 +1065,22 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### 🔗 MLflow")
     mlflow_uri = st.text_input("Adresse MLflow", value=MLFLOW_URI)
+    st.markdown("---")
+    st.markdown("### ⏰ Réveil des Spaces")
+    _spaces = {
+        "MLflow": MLFLOW_URI,
+        "API features": API_URL,
+        "API CNN": API_MODEL_CNN_URL,
+        "API calcul": API_CALCUL_URL,
+    }
+    for _name, _url in _spaces.items():
+        if st.button(f"Réveiller {_name}", key=f"wake_{_name}", disabled=not _url, width='stretch'):
+            wake_space(_name, _url)
+    if st.button("Tout réveiller", key="wake_all", width='stretch'):
+        # MLflow d'abord : l'API features charge le modèle depuis MLflow au démarrage
+        for _name, _url in _spaces.items():
+            if _url:
+                wake_space(_name, _url)
 
 
 # CHARGEMENT PCA (une seule fois par session)
@@ -1119,8 +1211,8 @@ def _ctrl_my():
     if st.session_state.show_uploader:
         k = _remaining_slots()
         files = st.file_uploader(
-            f"Sélectionnez jusqu'à {k} fichier(s) audio (.wav / .mp3 / .ogg)",
-            type=["wav", "mp3", "ogg"], accept_multiple_files=True, key="batch_uploader",
+            f"Sélectionnez jusqu'à {k} fichier(s) audio (.wav / .mp3 / .ogg / .flac)",
+            type=["wav", "mp3", "ogg", "flac"], accept_multiple_files=True, key="batch_uploader",
         )
         if files:
             _process_loaded_files(files[:k])

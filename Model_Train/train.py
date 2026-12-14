@@ -1,4 +1,4 @@
-import argparse
+﻿import argparse
 import time
 import os
 
@@ -25,6 +25,11 @@ load_dotenv()
 # Tracking server
 mlflow.set_tracking_uri(os.environ["MLFLOW_TRACKING_URI"])
 
+DEFAULT_DATA_PATH = (
+    "s3://music-classification-project2/music-database/"
+    "gtzan-dataset-music-genre-classification/Data/features_30_sec.csv"
+)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -34,6 +39,7 @@ if __name__ == "__main__":
     parser.add_argument("--probability", type=bool, default=True)
     parser.add_argument("--random_state", type=int, default=42)
     parser.add_argument("--test_size", type=float, default=0.2)
+    parser.add_argument("--data", type=str, default=DEFAULT_DATA_PATH)
     args = parser.parse_args()
 
     experiment_name = "audio_classifier" # fixé dans le terminal au moment du run
@@ -52,9 +58,7 @@ if __name__ == "__main__":
     # ------------------------------------------------------------------
     # Dataset: GTZAN Dataset
     # ------------------------------------------------------------------
-    df = pd.read_csv(
-        "s3://music-classification-project2/music-database/gtzan-dataset-music-genre-classification/Data/features_30_sec.csv"
-    )
+    df = pd.read_csv(args.data)
 
     X = df.drop(columns=["filename", "label", "length"])
     y = df["label"]
@@ -140,13 +144,13 @@ if __name__ == "__main__":
         client.set_model_version_tag(
             name=registered_model_name,
             version=model_version,
-            key="metric:test_accuracy_score",
+            key="metric.test_accuracy_score",
             value=f"{test_accuracy_score:.4f}",
         )
         client.set_model_version_tag(
             name=registered_model_name,
             version=model_version,
-            key="metric:test_F1",
+            key="metric.test_F1",
             value=f"{test_F1:.4f}",
         )
 
