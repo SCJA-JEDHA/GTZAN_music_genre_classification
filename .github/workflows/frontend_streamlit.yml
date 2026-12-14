@@ -42,7 +42,7 @@ jobs:
 
   sync:
     needs: test
-    if: success()
+    if: success() && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
