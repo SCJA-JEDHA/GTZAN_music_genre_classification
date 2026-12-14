@@ -29,12 +29,12 @@ jobs:
             tests/requirements-test.txt
             deploiement_MVP/MLFlow/requirements.txt
 
-      # Mêmes versions que le serveur MLflow déployé et que l'API
+      # Mêmes dépendances que le Space MLflow (Dockerfile : pip install -r requirements.txt)
       - name: Installer les dépendances
         run: |
           python -m pip install --upgrade pip
-          pip install -r tests/requirements-test.txt
-          pip install mlflow==3.5.0 scikit-learn==1.6.1 pandas numpy fastapi "sqlalchemy>=2.0.41"
+          pip install -r deploiement_MVP/MLFlow/requirements.txt
+          pip install pytest pytest-timeout httpx python-dotenv fastapi "moto[s3]" boto3
 
       - name: Tests composants MLflow (registre, alias, API)
         run: pytest tests/test_mlflow_components.py -v --rootdir=. --timeout=300

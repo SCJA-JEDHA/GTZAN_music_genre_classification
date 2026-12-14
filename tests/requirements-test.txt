@@ -3,8 +3,8 @@ pytest-timeout>=2.3
 moto[s3]>=5.0
 httpx
 python-dotenv
-# mlflow 3.5 importe sqlalchemy.pool.FallbackAsyncAdaptedQueuePool (absent des anciennes 2.0.x)
-sqlalchemy>=2.0.41
+# mlflow 3.5 importe sqlalchemy.pool.FallbackAsyncAdaptedQueuePool, retiré dans SQLAlchemy 2.1
+sqlalchemy>=2.0.41,<2.1
 soundfile
 
 pandas>=2.0
