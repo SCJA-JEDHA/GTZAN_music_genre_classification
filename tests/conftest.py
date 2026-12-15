@@ -130,7 +130,8 @@ def batch_session(app, tmp_path):
     st.session_state.session_id = "sess123"
     st.session_state.user_name = "tester"
     st.session_state.df_user_music_temp = pd.DataFrame([{
-        "name": name, "genre_pred_feat": "rock", "genre_pred_CNN": "rock", "genre_user": "rock",
+        "name": name, "original_name": name, "track_id": "11111111-1111-4111-8111-111111111111",
+        "genre_pred_feat": "rock", "genre_pred_CNN": "rock", "genre_user": "rock",
     }])
     st.session_state.features_user_temp = feats
     st.session_state.spectro_user = pd.DataFrame([{

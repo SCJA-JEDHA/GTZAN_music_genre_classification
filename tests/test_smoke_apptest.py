@@ -7,6 +7,8 @@ dans le rendu initial...), ce test l'attrape.
 """
 from pathlib import Path
 import os
+import re
+import tomllib
 
 import boto3
 import pytest
@@ -19,6 +21,15 @@ APP_PATH = os.path.abspath(os.environ.get(
 ))
 TEST_BUCKET = "test-bucket"
 AWS_REGION = "eu-west-3"
+
+def test_streamlit_theme_colors_are_valid():
+    config_path = Path(APP_PATH).parent / ".streamlit" / "config.toml"
+    with config_path.open("rb") as config_file:
+        theme = tomllib.load(config_file).get("theme", {})
+    for name in ("primaryColor", "backgroundColor", "secondaryBackgroundColor", "textColor"):
+        if name in theme:
+            assert re.fullmatch(r"#[0-9a-fA-F]{6}", theme[name]), f"Invalid {name}"
+
 
 @pytest.mark.timeout(60)
 def test_app_loads_without_exception():
@@ -49,3 +60,18 @@ def test_volume_slider_widget_absent():
         at.run()
         slider_labels = [s.label for s in at.slider]
         assert "🔊 Volume" not in slider_labels
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("enabled", [False, True])
+def test_catalog_admin_is_opt_in(monkeypatch, enabled):
+    monkeypatch.setenv("ENABLE_CATALOG_ADMIN", "true" if enabled else "false")
+    with mock_aws():
+        boto3.client("s3", region_name=AWS_REGION).create_bucket(
+            Bucket=TEST_BUCKET, CreateBucketConfiguration={"LocationConstraint": AWS_REGION}
+        )
+        at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+        assert not at.exception
+        keys = {button.key for button in at.button}
+        assert ("btn_merge_features" in keys) == enabled
+        assert ("btn_merge_spectro" in keys) == enabled
