@@ -10,6 +10,19 @@ short_description: Analyse & Classification Musicale  GTZAN
 
 Check out the configuration reference at https://huggingface.co/docs/hub/spaces-config-reference
 
+## Lancement local
+
+Depuis la racine du dépôt, avec l'environnement Python du projet :
+
+```powershell
+Set-Location apps\frontend
+streamlit run streamlit_music_app4.py
+```
+
+Le fichier `.env` local appartient à ce dossier et ne doit pas être versionné.
+Le workflow publie le contenu de `apps/frontend` à la racine du Space
+Hugging Face ; les pull requests exécutent les tests sans déploiement.
+
 ## Ingestion des morceaux utilisateurs
 
 - Un fichier doit durer au moins 45 secondes après retrait des silences en début et fin. Le segment de 15 à 45 secondes est analysé et, après validation du genre et sauvegarde, stocké sur S3 avec les features, les images et le nom saisi. Les éventuels silences à l'intérieur de ce segment sont conservés.

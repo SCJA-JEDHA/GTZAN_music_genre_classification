@@ -19,7 +19,7 @@ from conftest import AWS_REGION, TEST_BUCKET, TEST_DATA_DIR
 
 APP_PATH = os.path.abspath(os.environ.get(
     "STREAMLIT_APP_PATH",
-    str(Path(__file__).resolve().parent.parent / "Streamlit" / "streamlit_music_app4.py"),
+    str(Path(__file__).resolve().parent.parent / "apps" / "frontend" / "streamlit_music_app4.py"),
 ))
 GENRES_PREFIX = "music-database/gtzan-dataset-music-genre-classification/Data/genres_original/"
 

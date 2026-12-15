@@ -13,7 +13,7 @@ import pour que ça ne casse jamais en CI (pas de vrai AWS/API nécessaire).
 
 - Localise la racine du repo (via .git) pour que les tests fonctionnent quel que soit
   le répertoire depuis lequel pytest est lancé (local, CI, etc.).
-- Ajoute streamlit/ au sys.path pour pouvoir `import audio_pipeline` sans dépendre
+- Ajoute apps/frontend/ au sys.path pour pouvoir `import audio_pipeline` sans dépendre
   du reste de l'app (pas de Streamlit/S3 chargés).
 - Expose TEST_DATA_DIR (racine_repo/test_data), ajustable via la variable
   d'environnement TEST_DATA_DIR si besoin.
@@ -41,7 +41,7 @@ AWS_REGION = "eu-west-3"
 # ── Chemin vers le script de l'app — À ADAPTER si l'arborescence du repo diffère ──
 APP_PATH = os.path.abspath(os.environ.get(
     "STREAMLIT_APP_PATH",
-    str(Path(__file__).resolve().parent.parent / "Streamlit" / "streamlit_music_app4.py"),
+    str(Path(__file__).resolve().parent.parent / "apps" / "frontend" / "streamlit_music_app4.py"),
 ))
 
 TEST_BUCKET = "test-bucket"
@@ -165,7 +165,7 @@ def _find_repo_root(start: Path) -> Path:
 
 
 REPO_ROOT = _find_repo_root(Path(__file__))
-STREAMLIT_DIR = REPO_ROOT / "Streamlit"
+STREAMLIT_DIR = REPO_ROOT / "apps" / "frontend"
 
 if str(STREAMLIT_DIR) not in sys.path:
     sys.path.insert(0, str(STREAMLIT_DIR))

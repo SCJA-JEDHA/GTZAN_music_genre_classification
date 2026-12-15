@@ -1,5 +1,5 @@
 """
-Tests de Model_Train/train.py et Model_Train/promote.py sur un MLflow local
+Tests de training/svm/train.py et training/svm/promote.py sur un MLflow local
 (SQLite + artefacts dans un dossier temporaire) et le CSV de test_data/ : pas de S3.
 """
 import importlib.util
@@ -13,8 +13,8 @@ import pytest
 from mlflow import MlflowClient
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-TRAIN = REPO_ROOT / "Model_Train" / "train.py"
-PROMOTE = REPO_ROOT / "Model_Train" / "promote.py"
+TRAIN = REPO_ROOT / "training" / "svm" / "train.py"
+PROMOTE = REPO_ROOT / "training" / "svm" / "promote.py"
 FEATURES_CSV = REPO_ROOT / "test_data" / "features_30_sec.csv"
 
 MODEL_NAME = "MGC_features_SVM_baseline"

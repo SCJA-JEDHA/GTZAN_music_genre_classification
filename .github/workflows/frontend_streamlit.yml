@@ -5,6 +5,7 @@ on:
     branches: [main, dev, record_music_prod ]
     paths:
       - 'Streamlit/**'
+      - 'apps/frontend/**'
       - '.github/workflows/**'
       - 'tests/**'
 
@@ -12,6 +13,7 @@ on:
     branches: [main, dev]
     paths:
       - 'Streamlit/**'
+      - 'apps/frontend/**'
       - '.github/workflows/**'
       - 'tests/**'
 
@@ -19,7 +21,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     env:
-      STREAMLIT_APP_PATH: ${{ github.workspace }}/Streamlit/streamlit_music_app4.py
+      STREAMLIT_APP_PATH: ${{ github.workspace }}/apps/frontend/streamlit_music_app4.py
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,7 +37,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r tests/requirements-test.txt
           # si l'app a son propre requirements.txt (déps de prod à jour), l'installer aussi :
-          if [ -f Streamlit/requirements.txt ]; then pip install -r Streamlit/requirements.txt; fi
+          if [ -f apps/frontend/requirements.txt ]; then pip install -r apps/frontend/requirements.txt; fi
 
       - name: Lancer les tests
         run: pytest tests/ -v --rootdir=.
@@ -70,7 +72,7 @@ jobs:
           git config user.name "github-actions"
           git config user.email "actions@github.com"
 
-          git subtree split --prefix=Streamlit -b hf-sync-branch
+          git subtree split --prefix=apps/frontend -b hf-sync-branch
 
           git remote add hf-space "https://${HF_USERNAME}:${HF_TOKEN}@huggingface.co/spaces/${SPACE_REPO}"
           git push hf-space hf-sync-branch:main --force

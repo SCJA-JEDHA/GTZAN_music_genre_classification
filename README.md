@@ -1,6 +1,10 @@
 # GTZAN_music_genre_classification
 Music Genre Classification project for Jedha Demodays with Sandra, Cyril, John and Adrien.
 
+L'organisation des scripts d'entraînement et des versions initiales est décrite
+dans [training/README.md](training/README.md).
+Le frontend Streamlit se trouve dans [apps/frontend](apps/frontend/README.md).
+
 <p>Lien du dataset : https://www.kaggle.com/datasets/andradaolteanu/gtzan-dataset-music-genre-classification/data</p>
 <p>Lien de l'architecture : https://excalidraw.com/#json=AwdlGt14SUMsoFwYPisCY,k5MgvTOaVuygl5AQTSUjgg</p>
 <p>Lien de la revue de classification de musique : https://larevueia.fr/machine-learning-pour-la-classification-automatique-de-musiques-avec-python/</p>
