@@ -1,5 +1,5 @@
 """
-Tests composants MLflow de l'API (API_model_predict/API_music_predict.py).
+Tests composants MLflow de l'API (apps/api_predict_features/API_music_predict.py).
 
 Un vrai serveur MLflow local (backend SQLite + artefacts dans un dossier temporaire)
 remplace le Space HF : on y enregistre un petit modèle sklearn avec l'alias de
@@ -22,7 +22,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-API_FILE = REPO_ROOT / "API_model_predict" / "API_music_predict.py"
+API_FILE = REPO_ROOT / "apps" / "api_predict_features" / "API_music_predict.py"
 FEATURES_CSV = REPO_ROOT / "test_data" / "features_30_sec.csv"
 
 MODEL_NAME = "MGC_features_SVM_baseline"

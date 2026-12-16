@@ -1,7 +1,7 @@
 Deploiement : 
 base de donnees NeonDB : 
-postgresql://neondb_owner:npg_Yl1sxanjuKq9@ep-patient-mode-a2zbzxoy-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
-postgresql://neondb_owner:npg_Yl1sxanjuKq9@ep-patient-mode-a2zbzxoy-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+postgresql://neondb_ownerxxxxx
+postgresql://neondb_owner:xxxxx
 credentals aux autres 
 
 bucket S3 :

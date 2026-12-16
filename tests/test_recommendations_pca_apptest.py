@@ -18,6 +18,7 @@ import pandas as pd
 import pytest
 import soundfile as sf
 import streamlit as st
+import sklearn
 from moto import mock_aws
 from sklearn.decomposition import PCA
 from sklearn.pipeline import make_pipeline
@@ -29,7 +30,7 @@ from conftest import AWS_REGION, TEST_BUCKET, TEST_DATA_DIR
 
 APP_PATH = os.path.abspath(os.environ.get(
     "STREAMLIT_APP_PATH",
-    str(Path(__file__).resolve().parent.parent / "Streamlit" / "streamlit_music_app4.py"),
+    str(Path(__file__).resolve().parent.parent / "apps" / "frontend" / "streamlit_music_app4.py"),
 ))
 DB_PREFIX = "music-database/gtzan-dataset-music-genre-classification/Data/"
 GENRES_PREFIX = DB_PREFIX + "genres_original/"
@@ -238,6 +239,31 @@ def test_pca_track_pick_shows_its_genre(rec_app):
     at.selectbox(key="pca_click_track").select("rock.00002.wav").run()
     assert not at.exception, at.exception
     assert any("rock.00002.wav" in i.value and "rock" in i.value for i in at.info)
+
+
+@pytest.mark.parametrize("invalid_artifact", ["version", "corrupt"])
+def test_invalid_pca_pipeline_shows_an_explicit_error(rec_app, reference, invalid_artifact):
+    _, pipeline = _build_pca(reference)
+    if invalid_artifact == "version":
+        payload = pickle.dumps(pipeline).replace(sklearn.__version__.encode(), b"0.0.0")
+    else:
+        payload = b"not a pickle"
+    s3 = boto3.client("s3", region_name=AWS_REGION)
+    s3.put_object(Bucket=TEST_BUCKET, Key=PCA_PREFIX + "pca_pipeline.pkl", Body=payload)
+    st.cache_data.clear()
+
+    rec_app.run()
+
+    assert not rec_app.exception, rec_app.exception
+    if invalid_artifact == "version":
+        assert any(
+            "Pipeline PCA incompatible" in error.value
+            and "0.0.0" in error.value
+            and sklearn.__version__ in error.value
+            for error in rec_app.error
+        )
+    else:
+        assert any("Impossible de charger le pipeline PCA" in error.value for error in rec_app.error)
 
 
 def test_missing_pca_files_show_a_warning():

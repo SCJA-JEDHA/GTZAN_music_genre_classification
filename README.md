@@ -1,6 +1,16 @@
 # GTZAN_music_genre_classification
 Music Genre Classification project for Jedha Demodays with Sandra, Cyril, John and Adrien.
 
+L'organisation des scripts d'entraînement et des versions initiales est décrite
+dans [training/README.md](training/README.md).
+Le frontend Streamlit se trouve dans [apps/frontend](apps/frontend/README.md).
+L'API d'extraction audio se trouve dans [apps/api_features](apps/api_features/API_features.py).
+Les API de prédiction sont dans [apps/api_predict_features](apps/api_predict_features/README.md)
+et [apps/api_predict_cnn](apps/api_predict_cnn/API_music_predict_image.py).
+Le serveur MLflow se trouve dans [infrastructure/mlflow](infrastructure/mlflow/README.md).
+Airflow local se trouve dans [infrastructure/airflow](infrastructure/airflow/README.md)
+et sa variante Hugging Face dans [infrastructure/airflow_hf](infrastructure/airflow_hf/README.md).
+
 <p>Lien du dataset : https://www.kaggle.com/datasets/andradaolteanu/gtzan-dataset-music-genre-classification/data</p>
 <p>Lien de l'architecture : https://excalidraw.com/#json=AwdlGt14SUMsoFwYPisCY,k5MgvTOaVuygl5AQTSUjgg</p>
 <p>Lien de la revue de classification de musique : https://larevueia.fr/machine-learning-pour-la-classification-automatique-de-musiques-avec-python/</p>

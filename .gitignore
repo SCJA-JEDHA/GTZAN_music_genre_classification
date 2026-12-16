@@ -5,6 +5,7 @@ __pycache__/
 ./deploiement_MVP/.secret
 ./deploiement_MVP/MLFlow/.env
 .env_copy
+.env*
 
 .env
 .env.*
@@ -12,3 +13,9 @@ __pycache__/
 **/.env.*
 
 **/*.cfg
+*.db
+*.sqlite
+*.sqlite3
+**/.streamlit/secrets.toml
+infrastructure/airflow/fernet_key.ipynb
+apps/api_predict_*/test_load_models.ipynb

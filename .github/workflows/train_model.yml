@@ -3,12 +3,13 @@ name: Entraînement et promotion du modèle
 on:
   pull_request:
     paths:
-      - 'Model_Train/**'
+      - 'training/svm/**'
       - 'tests/test_train_and_promote.py'
+      - '.github/workflows/train_model.yml'
   push:
     branches: [main, dev, record_music_prod]
     paths:
-      - 'Model_Train/**'
+      - 'training/svm/**'
       - 'tests/test_train_and_promote.py'
       - '.github/workflows/train_model.yml'
   # Entraînement réel : lancé à la main uniquement
@@ -49,12 +50,12 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: Model_Train/requirements.txt
+          cache-dependency-path: training/svm/requirements.txt
 
       - name: Installer les dépendances
         run: |
           python -m pip install --upgrade pip
-          pip install -r Model_Train/requirements.txt
+          pip install -r training/svm/requirements.txt
           pip install pytest pytest-timeout "moto[s3]"
 
       # train.py + promote.py sur un MLflow local (SQLite) et test_data/features_30_sec.csv
@@ -80,12 +81,12 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: Model_Train/requirements.txt
+          cache-dependency-path: training/svm/requirements.txt
 
       - name: Installer les dépendances
         run: |
           python -m pip install --upgrade pip
-          pip install -r Model_Train/requirements.txt
+          pip install -r training/svm/requirements.txt
 
       # Un Space gratuit dort : on le réveille avant d'entraîner
       - name: Réveiller le serveur MLflow
@@ -100,7 +101,7 @@ jobs:
           exit 1
 
       - name: Entraîner (alias challenger)
-        working-directory: Model_Train
+        working-directory: training/svm
         run: |
           python train.py \
             --kernel "${{ inputs.kernel }}" \
@@ -111,7 +112,7 @@ jobs:
       - name: Promouvoir en production si meilleur
         id: promote
         if: inputs.promote
-        working-directory: Model_Train
+        working-directory: training/svm
         run: |
           python promote.py \
             --min_accuracy "${{ inputs.min_accuracy }}" \
