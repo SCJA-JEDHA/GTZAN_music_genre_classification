@@ -4,18 +4,28 @@ on:
   push:
     branches: [main, dev, record_music_prod ]
     paths:
-      - 'Streamlit/**'
       - 'apps/frontend/**'
       - '.github/workflows/**'
       - 'tests/**'
+      - 'scripts/prepare_hf_snapshot.py'
 
   pull_request:
     branches: [main, dev]
     paths:
-      - 'Streamlit/**'
       - 'apps/frontend/**'
       - '.github/workflows/**'
       - 'tests/**'
+      - 'scripts/prepare_hf_snapshot.py'
+  workflow_dispatch:
+    inputs:
+      confirm_deploy:
+        description: 'Confirmer le remplacement du Space Streamlit apres validation'
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -42,26 +52,28 @@ jobs:
       - name: Lancer les tests
         run: pytest tests/ -v --rootdir=.
 
+      - name: Verifier l'image et ses dependances a l'execution
+        run: |
+          docker build -t musicai-frontend apps/frontend
+          docker run --rm --network none --entrypoint python musicai-frontend -c "import streamlit, mlflow, sklearn"
+
   sync:
     needs: test
-    if: success() && github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_deploy
     runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-hf-frontend
+      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Debug arborescence
-        run: |
-          echo "Branche/ref: ${{ github.ref }}"
-          echo "SHA: ${{ github.sha }}"
-          pwd
-          ls -la
-          git ls-tree -d --name-only HEAD
-          pwd
-          ls -la
-          find . -maxdepth 3 -type d -iname "*streamlit*"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Preparer un snapshot sans historique ni secrets locaux
+        run: python scripts/prepare_hf_snapshot.py apps/frontend "$RUNNER_TEMP/hf-frontend"
 
       - name: Push vers le Space HuggingFace
         env:
@@ -69,10 +81,12 @@ jobs:
           HF_USERNAME: ${{secrets.HF_USERNAME}}
           SPACE_REPO: ${{secrets.HF_STREAMLIT_SPACE_REPO}}
         run: |
+          cd "$RUNNER_TEMP/hf-frontend"
+          git init -b main
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-
-          git subtree split --prefix=apps/frontend -b hf-sync-branch
+          git add -A
+          git commit -m "Deploy frontend from ${GITHUB_SHA}"
 
           git remote add hf-space "https://${HF_USERNAME}:${HF_TOKEN}@huggingface.co/spaces/${SPACE_REPO}"
-          git push hf-space hf-sync-branch:main --force
+          git push hf-space main --force

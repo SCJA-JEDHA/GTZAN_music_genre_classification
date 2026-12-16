@@ -6,6 +6,3 @@ font="sans serif"
 [browser]
 serverAddress = '0.0.0.0'
 
-[global]
-dataFrameSerialization = "legacy"
-

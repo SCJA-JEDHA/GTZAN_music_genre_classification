@@ -1,5 +1,7 @@
-.env
-.env.*
-.env_copy
+.env*
+.streamlit/secrets.toml
 __pycache__/
 *.pyc
+*.db
+*.cfg
+*.ipynb

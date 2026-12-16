@@ -3,14 +3,12 @@ name: Entraînement et promotion du modèle
 on:
   pull_request:
     paths:
-      - 'Model_Train/**'
       - 'training/svm/**'
       - 'tests/test_train_and_promote.py'
       - '.github/workflows/train_model.yml'
   push:
     branches: [main, dev, record_music_prod]
     paths:
-      - 'Model_Train/**'
       - 'training/svm/**'
       - 'tests/test_train_and_promote.py'
       - '.github/workflows/train_model.yml'

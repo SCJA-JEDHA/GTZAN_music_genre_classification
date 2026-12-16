@@ -1,5 +1,41 @@
 # 🚀 Introduction à Airflow & ETL
 
+## Emplacement dans MusicAI
+
+La stack locale est maintenant dans `infrastructure/airflow`. Depuis la racine
+du dépôt :
+
+```powershell
+Set-Location infrastructure\airflow
+docker compose config --quiet
+```
+
+Le déplacement conserve les DAGs, plugins, fichiers `.env`, configurations,
+logs et données locaux. Le nom Compose reste `08_airflow_complete` afin de
+réutiliser le volume `08_airflow_complete_postgres-db-volume`. Si l'installation
+existante utilisait un autre nom via `-p` ou `COMPOSE_PROJECT_NAME`, conserver
+exactement cette surcharge. Vérifier également les éventuels chemins absolus
+`AIRFLOW_PROJ_DIR` et `ENV_FILE_PATH` dans la configuration locale.
+
+Ne pas lancer les anciennes et nouvelles stacks simultanément, ni utiliser
+`down -v` pour cette migration : aucun volume ne doit être supprimé ou recréé.
+Les conteneurs déjà démarrés gardent leurs anciens bind mounts ; prévoir leur
+recréation depuis ce dossier lors d'un arrêt planifié.
+
+Avant cet arrêt, sauvegarder la base PostgreSQL et conserver la clé Fernet
+locale pour pouvoir relire les connexions chiffrées. Vérifier le nom du volume
+effectivement utilisé et les bind mounts existants. La configuration et le
+notebook Fernet ne sont plus suivis par Git, mais leurs copies locales sont
+conservées. Ne pas régénérer la clé pendant un simple déplacement.
+Aucun conteneur ni volume existant n'est arrêté ou modifié automatiquement.
+
+Les DAGs actifs sont `dags/01b_etl_concat_csv2.py` (catalogues utilisateurs)
+et `dags/02_monitoring_AF2.py` (monitoring et réentraînement).
+La CI [airflow.yml](../../.github/workflows/airflow.yml) vérifie leur syntaxe,
+la configuration Compose et les tests d'ingestion avec S3 simulé. Elle ne
+démarre pas la stack et ne déploie pas de Space. Elle remplace l'ancien brouillon
+`09_airflow.yml.md`, qui n'était pas un workflow exécutable.
+
 Repo de démonstration pour la journée **Intro Airflow + ETL** : installer Airflow proprement avec Docker Compose, comprendre les concepts clés (DAG, tâches, opérateurs, XCom), puis construire de vrais pipelines ETL — du plus simple (fichiers locaux) au plus réaliste (S3, PostgreSQL, MLflow).
 
 ## 🎯 Objectifs

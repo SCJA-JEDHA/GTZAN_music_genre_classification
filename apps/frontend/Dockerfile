@@ -33,10 +33,5 @@ COPY --chown=user . $HOME/app
 # THIS IS SPECIFIC TO HUGGINGFACE AS WELL
 # expose port 7860 which is the port used by HuggingFace for Web Application
 EXPOSE 7860
-ENV AWS_ACCESS_KEY_ID=$AWS_ACCESS_KEY_ID
-ENV AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY
-ENV AWS_BUCKET = $AWS_BUCKET
-ENV MLFLOW_URI = $MLFLOW_URI
-ENV API_URL = $API_URL
 # Run streamlit server
 CMD ["streamlit", "run", "streamlit_music_app4.py", "--server.port=7860"]

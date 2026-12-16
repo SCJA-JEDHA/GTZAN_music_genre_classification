@@ -4,9 +4,26 @@ on:
   push:
     branches: [main, dev, record_music_prod]
     paths:
-      - 'API_model_predict/**'
+      - 'apps/api_predict_features/**'
       - '.github/workflows/api_model_predict.yml'
+      - 'scripts/prepare_hf_snapshot.py'
+      - 'tests/test_hf_snapshot.py'
+  pull_request:
+    paths:
+      - 'apps/api_predict_features/**'
+      - '.github/workflows/api_model_predict.yml'
+      - 'scripts/prepare_hf_snapshot.py'
+      - 'tests/test_hf_snapshot.py'
   workflow_dispatch:
+    inputs:
+      confirm_deploy:
+        description: 'Confirmer le remplacement du Space API apres validation'
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
   check:
@@ -20,22 +37,37 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Tester la preparation du snapshot
+        run: |
+          python -m pip install pytest "moto[s3]" pandas
+          python -m pytest tests/test_hf_snapshot.py -q --rootdir=.
+
       # L'API charge le modèle MLflow à l'import : pas de test d'exécution possible en CI
       - name: Vérifier la syntaxe
-        run: python -m py_compile API_model_predict/API_music_predict.py
+        run: python -m py_compile apps/api_predict_features/API_music_predict.py
 
       - name: Vérifier que l'image Docker se construit
-        run: docker build -t api-model-predict API_model_predict
+        run: |
+          docker build -t api-model-predict apps/api_predict_features
+          docker run --rm --network none --entrypoint python api-model-predict -c "import fastapi, mlflow, sklearn"
 
   sync:
     needs: check
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_deploy
     runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-hf-api
+      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
         with:
-          fetch-depth: 0
+          python-version: '3.11'
+
+      - name: Preparer un snapshot sans historique ni secrets locaux
+        run: python scripts/prepare_hf_snapshot.py apps/api_predict_features "$RUNNER_TEMP/hf-api"
 
       - name: Push vers le Space HuggingFace
         env:
@@ -43,12 +75,7 @@ jobs:
           HF_USERNAME: ${{ secrets.HF_USERNAME }}
           SPACE_REPO: ${{ secrets.HF_API_SPACE_REPO }}
         run: |
-          # Snapshot sans historique (HF refuse les binaires, même anciens) ni fichiers binaires
-          rm -rf /tmp/hf_space
-          cp -r API_model_predict /tmp/hf_space
-          cd /tmp/hf_space
-          rm -rf __pycache__ mlflow.db *.pyc *.db test_load_models.ipynb
-          rm -f .env .env.* *.cfg
+          cd "$RUNNER_TEMP/hf-api"
 
           git init -b main
           git config user.name "github-actions"

@@ -44,7 +44,7 @@ def etl(monkeypatch, app):
     ):
         monkeypatch.setitem(sys.modules, name, module)
 
-    path = Path(__file__).resolve().parent.parent / "08_airflow_complete" / "dags" / "01b_etl_concat_csv2.py"
+    path = Path(__file__).resolve().parent.parent / "infrastructure" / "airflow" / "dags" / "01b_etl_concat_csv2.py"
     spec = importlib.util.spec_from_file_location("musicai_etl_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

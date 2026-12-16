@@ -22,6 +22,26 @@ streamlit run streamlit_music_app4.py
 Le fichier `.env` local appartient à ce dossier et ne doit pas être versionné.
 Le workflow publie le contenu de `apps/frontend` à la racine du Space
 Hugging Face ; les pull requests exécutent les tests sans déploiement.
+La publication est manuelle : lancer le workflow Streamlit avec
+`confirm_deploy` coché. Un push ou une fusion vers `dev` ne déploie plus le
+Space. Le snapshot ne contient ni historique Git, ni secrets locaux.
+
+## Compatibilité du pipeline PCA
+
+Le frontend et ses tests utilisent `scikit-learn==1.8.0`, version indiquée
+par le pipeline PCA existant. Les environnements d'entraînement et des API
+gardent leurs propres dépendances : ne pas installer leurs requirements dans
+le même venv que le frontend.
+
+Un pickle scikit-learn n'est pas garanti compatible entre versions. Le
+frontend refuse une version incompatible et affiche les deux versions au
+lieu d'utiliser un modèle potentiellement incorrect ou de masquer le problème.
+Après un réentraînement, publier ensemble `pca_pipeline.pkl` et `X_pca.csv`
+issus du même pipeline, puis aligner la version du frontend et des tests sur
+celle de l'entraînement. Ne charger que des artefacts de confiance.
+
+L'ancienne option `global.dataFrameSerialization` a été retirée de la
+configuration Streamlit ; la sérialisation par défaut est utilisée.
 
 ## Ingestion des morceaux utilisateurs
 

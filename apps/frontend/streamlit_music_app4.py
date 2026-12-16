@@ -16,6 +16,7 @@ import io
 import time
 import re
 import unicodedata
+import warnings
 import requests
 import concurrent.futures as cf
 import queue
@@ -30,6 +31,7 @@ import streamlit as st
 from pathlib import Path
 from sklearn.decomposition import PCA
 from sklearn.neighbors import NearestNeighbors
+from sklearn.exceptions import InconsistentVersionWarning
 import plotly.express as px
 import plotly.graph_objects as go
 import mlflow
@@ -305,16 +307,26 @@ def load_pca_df_s3(PCA_PREFIX: str) -> Tuple[pd.DataFrame, Any]:
         X_pca_df = pd.read_csv(io.BytesIO(obj['Body'].read()))
     except s3c.exceptions.NoSuchKey:
         X_pca_df = None
-    except Exception:
-        X_pca_df = None
+    except Exception as exc:
+        st.error(f"Impossible de charger les coordonnées PCA : {exc}")
 
     try:
         obj          = s3c.get_object(Bucket=BUCKET, Key=pca_pipeline_key)
-        pca_pipeline = pickle.load(obj['Body'])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", InconsistentVersionWarning)
+            pca_pipeline = pickle.load(obj['Body'])
     except s3c.exceptions.NoSuchKey:
         pca_pipeline = None
-    except Exception:
-        pca_pipeline = None
+    except InconsistentVersionWarning as exc:
+        st.error(
+            f"Pipeline PCA incompatible : créé avec scikit-learn "
+            f"{exc.original_sklearn_version}, version installée "
+            f"{exc.current_sklearn_version}. Installez la version d'origine "
+            "dans l'environnement du frontend ou réentraînez et republiez "
+            "ensemble le pipeline PCA et X_pca.csv."
+        )
+    except Exception as exc:
+        st.error(f"Impossible de charger le pipeline PCA : {exc}")
 
     return X_pca_df, pca_pipeline
 
