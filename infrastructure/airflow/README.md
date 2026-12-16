@@ -17,6 +17,13 @@ existante utilisait un autre nom via `-p` ou `COMPOSE_PROJECT_NAME`, conserver
 exactement cette surcharge. Vérifier également les éventuels chemins absolus
 `AIRFLOW_PROJ_DIR` et `ENV_FILE_PATH` dans la configuration locale.
 
+Le Compose conserve PostgreSQL 16 pour les métadonnées Airflow et le backend
+de résultats Celery. Ne pas changer sa version majeure sans migration et
+sauvegarde du volume. L'image Airflow utilise le pilote `psycopg2-binary` ;
+une connexion et une requête ont été vérifiées sur un PostgreSQL 16 temporaire,
+ainsi que la migration initiale des métadonnées Airflow, sans utiliser le
+volume existant. Ces tests ne valident pas toute la stack.
+
 Ne pas lancer les anciennes et nouvelles stacks simultanément, ni utiliser
 `down -v` pour cette migration : aucun volume ne doit être supprimé ou recréé.
 Les conteneurs déjà démarrés gardent leurs anciens bind mounts ; prévoir leur
@@ -30,11 +37,112 @@ conservées. Ne pas régénérer la clé pendant un simple déplacement.
 Aucun conteneur ni volume existant n'est arrêté ou modifié automatiquement.
 
 Les DAGs actifs sont `dags/01b_etl_concat_csv2.py` (catalogues utilisateurs)
-et `dags/02_monitoring_AF2.py` (monitoring et réentraînement).
+et `dags/02_monitoring_AF2.py` (monitoring sans réentraînement automatique).
 La CI [airflow.yml](../../.github/workflows/airflow.yml) vérifie leur syntaxe,
-la configuration Compose et les tests d'ingestion avec S3 simulé. Elle ne
+la configuration Compose et les tests d'ingestion et de monitoring avec S3 simulé. Elle ne
 démarre pas la stack et ne déploie pas de Space. Elle remplace l'ancien brouillon
 `09_airflow.yml.md`, qui n'était pas un workflow exécutable.
+
+### Prototype ETL des audios complets
+
+La tâche `process_production` est désactivée par défaut. Ne pas l'activer en
+production avant validation de l'image Airflow, des droits et de la qualité de
+la détection sur les données réelles. Elle ne s'exécute que si
+`MUSICAI_PRODUCTION_ETL_ENABLED=true` est présent dans l'environnement du
+worker. Aucun accès S3 ni indexation GTZAN n'est effectué par les tests simulés.
+
+Le prototype lit les marqueurs `MUSIC_USER/committed/` contenant un original
+complet. Les anciens marqueurs sans original sont ignorés : l'ancien extrait
+de 30 secondes ne permet pas de reconstituer le morceau complet. Il compare
+chaque nouveau fichier aux audios de production et aux fichiers GTZAN sous
+`music-database/gtzan-dataset-music-genre-classification/Data/genres_original/`
+dans **le même bucket `AWS_BUCKET`**. Vérifier ce chemin et l'exhaustivité du
+référentiel avant activation. La première indexation peut télécharger et
+analyser tout GTZAN et prendre du temps ; ses empreintes sont mises en cache
+sous `MUSIC_PROD/fingerprints/`.
+
+Un passage estimé à partir de 14,5 secondes est signalé, afin de tenir compte
+de la marge de mesure autour de 15 secondes. La méthode est expérimentale :
+elle ne garantit pas la détection de tous les doublons ou réencodages et peut
+créer des faux positifs. Les suspects restent en attente et ne sont pas
+entraînables. Aucune suppression automatique d'audio n'est réalisée.
+
+Les éléments validés sont recalculés sur le segment de 15 à 45 secondes après
+retrait des silences. Les features et images sont stockées respectivement sous
+`MUSIC_PROD/features/` et `MUSIC_PROD/images/`. Les catalogues CSV sont
+versionnés ; `MUSIC_PROD/latest.json` pointe vers les deux catalogues d'un
+même instantané, publié uniquement après leurs écritures. L'UUID de session
+frontend et l'identifiant d'exécution Airflow sont conservés séparément.
+
+Les états et correspondances sont disponibles sous `MUSIC_PROD/state/`. Avec
+Python, boto3 et des identifiants AWS autorisés, depuis la racine du dépôt :
+
+```powershell
+python infrastructure\airflow\dags\musicai_review_duplicates.py --bucket <bucket> list
+python infrastructure\airflow\dags\musicai_review_duplicates.py --bucket <bucket> decide --track-id <uuid> --decision duplicate --reviewer <nom> --reason "<justification>"
+```
+
+Choisir `distinct` uniquement après avoir vérifié que la correspondance est un
+faux positif ; `duplicate` exclut le morceau des catalogues. La décision est
+liée à l'identifiant de revue et appliquée au prochain ETL. Une décision
+obsolète provoque une erreur. Limiter les droits de modification des décisions
+aux réviseurs autorisés. Le rôle ETL doit pouvoir lister et lire les sources et
+écrire les préfixes `MUSIC_PROD/` ; le réviseur doit lire les états et écrire
+les décisions. Ne pas enregistrer d'identifiants dans le dépôt.
+
+Limites avant mise en production : absence de validation de bout en bout sur
+la stack Airflow et S3 réels, de verrouillage entre plusieurs écrivains, et de
+réévaluation automatique des morceaux déjà validés si le référentiel GTZAN
+change. Conserver un seul écrivain et un référentiel GTZAN immuable ; une
+modification nécessite une révision du catalogue avant tout réentraînement.
+Vérifier également les droits de stockage et la durée de conservation des
+audios complets.
+
+La construction Docker a réussi localement, mais APT a signalé des erreurs de
+certificat pour certains dépôts externes et pip des conflits entre dépendances
+installées. Ces avertissements restent à résoudre avant mise
+en production ; la validation d'une connexion PostgreSQL ne les couvre pas.
+
+### Monitoring des données et des modèles
+
+L'ETL conserve les morceaux utilisateur validés dans les catalogues S3.
+Le DAG de monitoring lit les 100 dernières lignes du catalogue de features
+et compare les distributions numériques à GTZAN avec Evidently 0.7.21.
+Il compare aussi séparément les prédictions SVM et CNN au genre validé par
+l'utilisateur. Les contrôles utilisent seulement les lignes exploitables
+pour chacun d'eux ; moins de 50 lignes donne le statut `skipped`, pas un succès.
+
+Les seuils provisoires sont une alerte si au moins 50 % des variables dérivent
+ou si l'accord d'un modèle est inférieur à 80 %. Ces valeurs sont exploratoires,
+notamment parce que le genre validé par l'utilisateur n'est pas une vérité
+terrain indépendante et que l'interface peut proposer une prédiction par défaut.
+Les statuts et métriques sont enregistrés dans l'expérience MLflow
+`music_monitoring`, et le rapport de données est enregistré dans MLflow et S3.
+Une alerte apparaît dans les logs Airflow et dans MLflow : aucune notification
+externe ni aucun entraînement ou promotion automatique ne sont lancés.
+Les deux DAGs sont encore planifiés indépendamment toutes les cinq minutes :
+le monitoring peut donc lire le dernier catalogue ETL disponible.
+
+L'automatisation prévue n'est pas encore implémentée : un workflow GitHub
+consulterait les alertes, déclencherait le SVM sur GitHub Actions et le CNN sur
+une EC2 temporaire, au maximum une fois par modèle toutes les 24 heures.
+Une dérive des données concernerait les deux modèles ; une dérive de modèle
+concernerait uniquement le modèle correspondant. Les données d'entraînement
+devraient combiner GTZAN et les morceaux utilisateur validés ; la promotion
+resterait manuelle. La région envisagée est `eu-west-3` avec GPU ; le type
+d'instance, le budget et la durée maximale restent à définir et devront être
+des paramètres obligatoires avant activation. L'ancien DAG EC2 dans
+`backup_dags/` est une démonstration, pas un pipeline CNN prêt à être lancé.
+
+### Accès distant
+
+La stack Compose contient déjà un service ngrok actif par défaut. Ne pas
+l'exposer en l'état : la configuration est prévue pour le développement local,
+publie le port d'inspection ngrok 4040 et comporte des identifiants par défaut.
+Avant toute exposition, prévoir un accès ngrok réservé aux identités autorisées,
+des identifiants Airflow robustes et la protection des ports locaux, puis
+vérifier le fonctionnement et la configuration de la stack. Le tunnel entrant
+n'est pas nécessaire pour que les DAGs accèdent à S3 ou MLflow.
 
 Repo de démonstration pour la journée **Intro Airflow + ETL** : installer Airflow proprement avec Docker Compose, comprendre les concepts clés (DAG, tâches, opérateurs, XCom), puis construire de vrais pipelines ETL — du plus simple (fichiers locaux) au plus réaliste (S3, PostgreSQL, MLflow).
 

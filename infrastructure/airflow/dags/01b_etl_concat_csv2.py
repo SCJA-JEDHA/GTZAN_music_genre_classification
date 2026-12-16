@@ -133,6 +133,15 @@ def _concat_spectro():
                              OUTPUT_KEY_SPECTRO, label="spectro")
 
 
+def _process_production(**context):
+    if os.getenv("MUSICAI_PRODUCTION_ETL_ENABLED", "false").lower() != "true":
+        print("ETL de production désactivé : MUSICAI_PRODUCTION_ETL_ENABLED != true")
+        return
+    import musicai_production_etl
+
+    musicai_production_etl.run(boto3.client("s3"), S3_BUCKET, context["run_id"])
+
+
 default_args = {
     "owner": "airflow",
     "start_date": datetime(2026, 1, 1),
@@ -154,6 +163,8 @@ with DAG(
     concat_features = PythonOperator(task_id="concat_features", python_callable=_concat_features)
     concat_spectro = PythonOperator(task_id="concat_spectro", python_callable=_concat_spectro)
 
+    production = PythonOperator(task_id="process_production", python_callable=_process_production)
+
     end = EmptyOperator(task_id="end")
 
-    start >> [concat_features, concat_spectro] >> end
+    start >> [concat_features, concat_spectro] >> production >> end

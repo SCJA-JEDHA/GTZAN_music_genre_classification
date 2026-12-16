@@ -1,22 +1,11 @@
-# dags/monitoring_drift_musicai.py
-from datetime import datetime
-import pandas as pd
-import boto3
 import io
 import os
-# evidently version 0.7.21 
-from evidently import Report
-# from evidently.test_preset import DataQualityPreset  # ou un preset adapté
-# from evidently.test_preset import DataDriftPreset
-# from evidently.tests import ShareOfDriftedColumns  # test individuel
-#from evidently.tests import ColumnDriftTest  # test valide dans 0.7.x
-from evidently import Dataset
-from evidently import DataDefinition
-from evidently import Report
-from evidently.presets import DataDriftPreset, DataSummaryPreset 
+import tempfile
+from datetime import datetime, timezone
 
-# from evidently.test_suite import TestSuite
-# from evidently.tests import TestShareOfDriftedColumns
+import boto3
+import pandas as pd
+from botocore.exceptions import ClientError
 from airflow import DAG
 from airflow.operators.empty import EmptyOperator
 from airflow.operators.python import PythonOperator, BranchPythonOperator
@@ -30,9 +19,10 @@ OUTPUT_KEY_SPECTRO = "MUSIC_USER/output/concatenated_spectro2.csv"
 
 OUTPUT_MONITORING = "MUSIC_USER/monitoring"
 MLFLOW_MONITORING_EXPERIMENT = "music_monitoring"
-MIN_CURRENT_ROWS = 20        # en dessous, trop peu de morceaux utilisateur pour mesurer un drift
-N_LAST_ROWS = 100            # fenêtre glissante des derniers morceaux analysés
-GITHUB_TRAIN_WORKFLOW = "train_model.yml"
+MIN_CURRENT_ROWS = 50
+N_LAST_ROWS = 100
+DATA_DRIFT_THRESHOLD = 0.50
+MODEL_AGREEMENT_THRESHOLD = 0.80
 FEATURE_COLUMNS = [    # tes 57 colonnes numériques GTZAN
     'chroma_stft_mean', 'chroma_stft_var',
     'rms_mean', 'rms_var', 
@@ -65,159 +55,125 @@ FEATURE_COLUMNS = [    # tes 57 colonnes numériques GTZAN
     'mfcc20_mean', 'mfcc20_var',
 ]
 
-def _load_reference(s3):
-    obj = s3.get_object(Bucket=S3_BUCKET, Key=REFERENCE_CSV_PATH)
-    df = pd.read_csv(io.BytesIO(obj["Body"].read()))
-    return df[FEATURE_COLUMNS].to_dict()
-
 def _load_recent_batches(s3):
-    """Features des derniers morceaux uploadés par les utilisateurs (sortie du DAG 01b)."""
-    obj = s3.get_object(Bucket=S3_BUCKET, Key=OUTPUT_KEY_FEATURES)
-    df_features = pd.read_csv(io.BytesIO(obj["Body"].read()))
-    missing = [c for c in FEATURE_COLUMNS if c not in df_features.columns]
+    """Lit la fenêtre produite par l'ETL, sans filtrer les prédictions historiques."""
+    try:
+        obj = s3.get_object(Bucket=S3_BUCKET, Key=OUTPUT_KEY_FEATURES)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] not in ("404", "NoSuchKey"):
+            raise
+        print("Catalogue utilisateur absent : monitoring non évalué")
+        return pd.DataFrame()
+    return pd.read_csv(io.BytesIO(obj["Body"].read())).tail(N_LAST_ROWS)
+
+
+def _run_drift_check(s3, current, report_path):
+    if current.empty:
+        return {"status": "skipped", "n_current": 0}
+    missing = [column for column in FEATURE_COLUMNS if column not in current.columns]
     if missing:
-        raise ValueError(f"Colonnes GTZAN manquantes dans {OUTPUT_KEY_FEATURES} : {missing[:5]}...")
-    df_last = df_features[FEATURE_COLUMNS].dropna().tail(N_LAST_ROWS)
-    return df_last.to_dict() if not df_last.empty else {}
-
-def _run_drift_check(s3,reference: dict, current: dict) -> dict:
-    reference_df = pd.DataFrame(reference)[FEATURE_COLUMNS]
-    current_df = pd.DataFrame(current)
-
+        raise ValueError(f"Colonnes GTZAN manquantes dans {OUTPUT_KEY_FEATURES} : {missing}")
+    current_df = current[FEATURE_COLUMNS].apply(pd.to_numeric, errors="coerce").dropna()
     if len(current_df) < MIN_CURRENT_ROWS:
-        print(f"Seulement {len(current_df)} morceau(x) récent(s) (< {MIN_CURRENT_ROWS}) : drift non évalué")
-        return {"all_passed": True, "skipped": True, "n_current": len(current_df)}
-    current_df = current_df[FEATURE_COLUMNS]
+        return {"status": "skipped", "n_current": len(current_df)}
 
-    # ancien code evidently 0.4.2 :
-    # tests = TestSuite(tests=[TestShareOfDriftedColumns(lt=0.3)])
-    # tests.run(reference_data=reference_df, current_data=current_df)
-    # result = tests.as_dict()
-    # tests.save_html("/tmp/drift_report.html")
-    
-    # Créer un rapport avec un test spécifique
-    #report = Report(tests=[ShareOfDriftedColumns(lt=0.3)])
-    # Evidently 0.7.21 :
-    # map columns types :
-    schema = DataDefinition(numerical_columns = FEATURE_COLUMNS)
-    
-    # Create Evidently Datasets to work with:
+    from evidently import DataDefinition, Dataset, Report
+    from evidently.presets import DataDriftPreset
 
-    eval_ref_data = Dataset.from_pandas(reference_df,data_definition=schema)
-    eval_current_data = Dataset.from_pandas(current_df,data_definition=schema)
-
-    report = Report([DataDriftPreset() ])
-
-    
-    # Exécuter le rapport sur les données de référence et courantes
-    # (current, reference)
-    snapshot = report.run(eval_current_data, eval_ref_data)
-    
-    #report.run(reference_data=reference_df, current_data=current_df)
-
-    # Récupérer le résultat sous forme de dictionnaire
-    #result = my_eval.as_dict()
-
-    # Sauvegarder le rapport au format HTML
-    snapshot.save_html("/tmp/drift_report.html")
-
-
-    s3.upload_file(
-        "/tmp/drift_report.html", S3_BUCKET,
-        f"{OUTPUT_MONITORING}/reports/drift_{datetime.now():%Y%m%d_%H%M%S}.html",
-    )
-    
-    data = snapshot.dict()   # <--- c’est ça qu’il faut utiliser
-
-    # # df = report.as_snapshot().to_pandas()
-    # global_drift = data["metrics"][0]["result"]["dataset_drift"]
-
-    # print("=== DEBUG EVIDENTLY ===")
-    # print(data)
-    
-
-    # Chercher la métrique DriftedColumnsCount
+    obj = s3.get_object(Bucket=S3_BUCKET, Key=REFERENCE_CSV_PATH)
+    reference_df = pd.read_csv(io.BytesIO(obj["Body"].read()))[FEATURE_COLUMNS]
+    schema = DataDefinition(numerical_columns=FEATURE_COLUMNS)
+    reference = Dataset.from_pandas(reference_df, data_definition=schema)
+    recent = Dataset.from_pandas(current_df, data_definition=schema)
+    snapshot = Report([DataDriftPreset()]).run(recent, reference)
+    metrics = snapshot.dict()["metrics"]
     drift_metric = next(
-        m for m in data["metrics"]
-        if m["metric_name"].startswith("DriftedColumnsCount")
+        (metric for metric in metrics if metric["metric_name"].startswith("DriftedColumnsCount")),
+        None,
     )
-
+    if drift_metric is None:
+        raise ValueError("Métrique Evidently DriftedColumnsCount absente du rapport")
     count = drift_metric["value"]["count"]
     share = drift_metric["value"]["share"]
 
-    # Le threshold est dans metric_name → on l'extrait
-    # Exemple: "DriftedColumnsCount(drift_share=0.5)"
-    name = drift_metric["metric_name"]
-    threshold = float(name.split("drift_share=")[1].rstrip(")"))
-
-    global_drift = share > threshold
-
+    snapshot.save_html(report_path)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    report_key = f"{OUTPUT_MONITORING}/reports/drift_{timestamp}.html"
+    s3.upload_file(report_path, S3_BUCKET, report_key)
     return {
-        "all_passed": not global_drift,
+        "status": "alert" if share >= DATA_DRIFT_THRESHOLD else "ok",
+        "n_current": len(current_df),
         "drifted_columns": count,
         "drift_share": share,
-        "threshold": threshold,
-        "n_current": len(current_df),
-        "report_path": "/tmp/drift_report.html",
+        "report_path": report_path,
+        "report_key": report_key,
     }
 
 
-def _log_to_mlflow(summary: dict):
-    """Trace le contrôle de drift dans MLflow (Space HF)."""
+def _model_agreement(current, prediction_column):
+    required = ("genre_user", prediction_column)
+    if current.empty or any(column not in current.columns for column in required):
+        return {"status": "skipped", "n_current": 0}
+    pairs = current[list(required)].dropna().astype(str).apply(lambda col: col.str.strip())
+    pairs = pairs[(pairs["genre_user"] != "") & (pairs[prediction_column] != "")]
+    count = len(pairs)
+    if count < MIN_CURRENT_ROWS:
+        return {"status": "skipped", "n_current": count}
+    agreement = (pairs["genre_user"].str.casefold() == pairs[prediction_column].str.casefold()).mean()
+    return {
+        "status": "alert" if agreement < MODEL_AGREEMENT_THRESHOLD else "ok",
+        "n_current": count,
+        "agreement": float(agreement),
+    }
+
+
+def _log_to_mlflow(results):
     import mlflow
+
     mlflow.set_tracking_uri(os.environ["MLFLOW_URI"])
     mlflow.set_experiment(MLFLOW_MONITORING_EXPERIMENT)
     with mlflow.start_run(run_name="drift_check"):
-        mlflow.log_metric("all_tests_passed", int(summary.get("all_passed", True)))
-        mlflow.log_metric("skipped", int(summary.get("skipped", False)))
-        mlflow.log_metric("n_current", summary.get("n_current", 0))
-        for key in ("drifted_columns", "drift_share", "threshold"):
-            if key in summary:
-                mlflow.log_metric(key, summary[key])
-        if summary.get("report_path") and os.path.exists(summary["report_path"]):
-            mlflow.log_artifact(summary["report_path"])
         mlflow.set_tag("trigger_source", "airflow_monitoring")
+        mlflow.log_param("window_size", N_LAST_ROWS)
+        mlflow.log_param("minimum_rows", MIN_CURRENT_ROWS)
+        mlflow.log_param("data_drift_threshold", DATA_DRIFT_THRESHOLD)
+        mlflow.log_param("model_agreement_threshold", MODEL_AGREEMENT_THRESHOLD)
+        for name, result in results.items():
+            mlflow.set_tag(f"{name}_status", result["status"])
+            mlflow.log_metric(f"{name}_n_current", result["n_current"])
+            for key in ("drifted_columns", "drift_share", "agreement"):
+                if key in result:
+                    mlflow.log_metric(f"{name}_{key}", result[key])
+            if "report_key" in result:
+                mlflow.set_tag(f"{name}_report_s3_key", result["report_key"])
+                mlflow.log_artifact(result["report_path"])
 
-def _decide(summary: dict) -> str:
-    if summary.get("skipped"):
-        return "no_action"
-    return "trigger_retrain" if not summary["all_passed"] else "no_action"
 
-def _trigger_retrain():
-    """Lance le workflow GitHub Actions d'entraînement (train_model.yml) : le modèle
-    est entraîné puis promu en production seulement s'il dépasse le modèle actuel."""
-    import requests
-
-    repo = os.getenv("GITHUB_REPO")      # ex. "SCJA-JEDHA/GTZAN_music_genre_classification"
-    token = os.getenv("GITHUB_TOKEN")    # token avec le droit "actions: write"
-    ref = os.getenv("GITHUB_REF_TRAIN", "main")
-    if not repo or not token:
-        print("Drift détecté, mais GITHUB_REPO / GITHUB_TOKEN absents : retrain à lancer à la main")
-        return
-
-    resp = requests.post(
-        f"https://api.github.com/repos/{repo}/actions/workflows/{GITHUB_TRAIN_WORKFLOW}/dispatches",
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
-        json={"ref": ref},
-        timeout=30,
-    )
-    resp.raise_for_status()
-    print(f"Drift détecté → workflow {GITHUB_TRAIN_WORKFLOW} lancé sur {repo}@{ref}")
-
-def _no_action():
-    print("Pas de drift significatif")
+def _decide(results):
+    return "alert" if any(result["status"] == "alert" for result in results.values()) else "no_action"
 
 
 def _monitoring_drift_and_decide():
     s3 = boto3.client("s3")
-    ref = _load_reference(s3)
-    cur = _load_recent_batches(s3)
-    summary = _run_drift_check(s3,ref, cur)
-    _log_to_mlflow(summary)
-    
-    branch_id = _decide(summary)
-    return branch_id
-        
+    current = _load_recent_batches(s3)
+    with tempfile.TemporaryDirectory(prefix="musicai_drift_") as report_dir:
+        results = {
+            "data": _run_drift_check(s3, current, os.path.join(report_dir, "drift_report.html")),
+            "svm": _model_agreement(current, "genre_pred_feat"),
+            "cnn": _model_agreement(current, "genre_pred_CNN"),
+        }
+        for name, result in results.items():
+            print(f"Monitoring {name}: {result}")
+        _log_to_mlflow(results)
+        return _decide(results)
+
+
+def _alert():
+    print("Alerte de monitoring : consulter les métriques et statuts dans MLflow. Aucun réentraînement automatique.")
+
+
+def _no_action():
+    print("Aucune alerte ; vérifier dans MLflow si certains contrôles n'ont pas été évalués.")
 
 ## ======================== DAG ===================================
 
@@ -232,6 +188,7 @@ with DAG(
     schedule="*/5 * * * *",
     start_date=datetime(2026, 7, 19),
     catchup=False,
+    max_active_runs=1,
     description="DAG 2 MusicAI Monitoring drift",
     tags=["MusicAI", "etl"],
 ) as dag:
@@ -241,15 +198,14 @@ with DAG(
     monitoring_drift_and_decide = BranchPythonOperator(
         task_id="monitoring_drift_and_decide", python_callable=_monitoring_drift_and_decide)
     
-    trigger_retrain = PythonOperator(
-        task_id="trigger_retrain", python_callable=_trigger_retrain)
+    alert = PythonOperator(task_id="alert", python_callable=_alert)
         
     
     no_action = PythonOperator(
         task_id = "no_action",python_callable = _no_action)
     
-    end = EmptyOperator(task_id="end")
+    end = EmptyOperator(task_id="end", trigger_rule="none_failed_min_one_success")
 
     
 
-    start >> monitoring_drift_and_decide >> [trigger_retrain, no_action] >> end
+    start >> monitoring_drift_and_decide >> [alert, no_action] >> end

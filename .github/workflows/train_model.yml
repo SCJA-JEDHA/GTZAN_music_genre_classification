@@ -5,12 +5,14 @@ on:
     paths:
       - 'training/svm/**'
       - 'tests/test_train_and_promote.py'
+      - 'tests/test_train_model_features.py'
       - '.github/workflows/train_model.yml'
   push:
     branches: [main, dev, record_music_prod]
     paths:
       - 'training/svm/**'
       - 'tests/test_train_and_promote.py'
+      - 'tests/test_train_model_features.py'
       - '.github/workflows/train_model.yml'
   # Entraînement réel : lancé à la main uniquement
   workflow_dispatch:
@@ -60,7 +62,7 @@ jobs:
 
       # train.py + promote.py sur un MLflow local (SQLite) et test_data/features_30_sec.csv
       - name: Tests entraînement et promotion
-        run: pytest tests/test_train_and_promote.py -v --rootdir=. --timeout=600
+        run: pytest tests/test_train_and_promote.py tests/test_train_model_features.py -v --rootdir=. --timeout=600
 
   train:
     needs: test

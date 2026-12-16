@@ -91,6 +91,7 @@ SPECTRO_USER_PREFIX    = MUSIC_USER_PREFIX + "spectrograms/"  # PNG harmo/percu 
 FEATURES_USER_PREFIX   = MUSIC_USER_PREFIX + "features/"      # 1 CSV features par session
 SPECTRO_CSV_PREFIX     = MUSIC_USER_PREFIX + "spectro/"       # 1 CSV catalogue spectro par session
 MUSIC_FILES_PREFIX     = MUSIC_USER_PREFIX + "music_files/"
+ORIGINAL_MUSIC_PREFIX  = MUSIC_USER_PREFIX + "originals/"
 INGESTION_COMMIT_PREFIX = MUSIC_USER_PREFIX + "committed/"
 FEATURES_USER_MERGED_CSV = MUSIC_USER_PREFIX + "features_music_user.csv"  # fusion de tous les CSV /features
 SPECTRO_USER_MERGED_CSV  = MUSIC_USER_PREFIX + "spectro_music_user.csv"   # fusion de tous les CSV /spectro
@@ -760,6 +761,8 @@ def _save_one_tagged_row(s3c, row: pd.Series, feats: pd.DataFrame, spectro: pd.D
         for kind in ("percu", "harmo", "disp")
     }
     wav_key = f"{MUSIC_FILES_PREFIX}{track_id}.wav"
+    original_path = Path(st.session_state.batch_temp_dir) / name
+    original_key = f"{ORIGINAL_MUSIC_PREFIX}{track_id}{original_path.suffix.lower()}"
     feature_key = f"{FEATURES_USER_PREFIX}features_track_{track_id}.csv"
     spectro_key = f"{SPECTRO_CSV_PREFIX}spectro_track_{track_id}.csv"
     commit_key = f"{INGESTION_COMMIT_PREFIX}{track_id}.json"
@@ -770,9 +773,22 @@ def _save_one_tagged_row(s3c, row: pd.Series, feats: pd.DataFrame, spectro: pd.D
             raise
     else:
         marker = json.loads(existing["Body"].read())
-        if marker != {"track_id": track_id, "features": feature_key, "spectro": spectro_key}:
+        expected = {"track_id": track_id, "features": feature_key, "spectro": spectro_key}
+        if marker == {**expected, "original": original_key}:
+            return
+        if marker != expected:
             raise ValueError(f"Marqueur d'ingestion incohérent pour {track_id}")
+        if not original_path.is_file():
+            raise FileNotFoundError(f"Fichier audio original manquant pour {row['original_name']}")
+        s3c.upload_file(str(original_path), BUCKET, original_key)
+        s3c.put_object(
+            Bucket=BUCKET, Key=commit_key,
+            Body=json.dumps({**expected, "original": original_key}),
+            ContentType="application/json",
+        )
         return
+    if not original_path.is_file():
+        raise FileNotFoundError(f"Fichier audio original manquant pour {row['original_name']}")
     metadata = {
         "track_id": track_id,
         "session_id": st.session_state.session_id,
@@ -800,6 +816,7 @@ def _save_one_tagged_row(s3c, row: pd.Series, feats: pd.DataFrame, spectro: pd.D
 
     wav_buf = io.BytesIO()
     sf.write(wav_buf, y_seg, sr_seg, format="WAV")
+    s3c.upload_file(str(original_path), BUCKET, original_key)
     s3c.put_object(Bucket=BUCKET, Key=wav_key, Body=wav_buf.getvalue())
     for kind, key in image_keys.items():
         s3c.upload_file(image_row[f"spectro_{kind}"], BUCKET, key)
@@ -807,7 +824,9 @@ def _save_one_tagged_row(s3c, row: pd.Series, feats: pd.DataFrame, spectro: pd.D
         s3c.put_object(Bucket=BUCKET, Key=key, Body=frame.to_csv(index=False).encode("utf-8"))
     s3c.put_object(
         Bucket=BUCKET, Key=commit_key,
-        Body=json.dumps({"track_id": track_id, "features": feature_key, "spectro": spectro_key}),
+        Body=json.dumps({
+            "track_id": track_id, "features": feature_key, "spectro": spectro_key, "original": original_key,
+        }),
         ContentType="application/json",
     )
 
@@ -1254,7 +1273,7 @@ def _render_liste_music():
 
 def _ctrl_my():
     st.markdown('<div class="section-title">🎙 Vos musiques (batch)</div>', unsafe_allow_html=True)
-    st.caption("Après validation et sauvegarde, le segment analysé, le nom saisi et les résultats sont stockés sur S3.")
+    st.caption("Après validation et sauvegarde, le fichier audio complet, le segment analysé, le nom saisi et les résultats sont stockés sur S3.")
     for error in st.session_state.analysis_errors:
         st.warning(f"Analyse impossible : {error}")
 

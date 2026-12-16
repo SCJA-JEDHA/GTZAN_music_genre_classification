@@ -3,6 +3,30 @@
 - `svm/` contient le script SVM courant, sa promotion et ses dépendances.
   Le workflow GitHub Actions utilise ce dossier. L'entraînement réel reste
   déclenché manuellement ; son comportement et ses paramètres sont inchangés.
+- `svm/train_model_features.py` est un point d'entrée séparé pour entraîner
+  un challenger sur GTZAN et un catalogue production. Il attend les colonnes
+  de features GTZAN ainsi que `track_id`, `session_id`, `label` et
+  `dedup_status` (`clear` ou `reviewed_distinct`) pour chaque ligne production.
+  Il rejette les statuts en attente, genres inconnus et valeurs non finies,
+  puis journalise les métriques et le challenger dans MLflow sans promotion.
+  Exemple local :
+
+  ```powershell
+  python training\svm\train_model_features.py --gtzan chemin\gtzan.csv --production chemin\production.csv
+  ```
+
+  Le prototype ETL peut publier deux catalogues et un manifeste commun. Pour
+  consommer le catalogue features d'un instantané :
+
+  ```powershell
+  python training\svm\train_model_features.py --gtzan s3://<bucket>/<gtzan.csv> --production-manifest s3://<bucket>/MUSIC_PROD/latest.json
+  ```
+
+  L'URI GTZAN, l'URI du manifeste et le contenu du manifeste sont journalisés
+  dans MLflow. Le workflow existant n'utilise pas encore ce script. L'ETL
+  reste expérimental et désactivé ; ne pas attribuer manuellement `clear` à un
+  morceau non vérifié. Une erreur de détection ou de revue peut introduire des
+  doublons et fausser l'évaluation train/test.
 - `originals/cnn/` conserve le script CNN initial, ses notebooks et ses notes.
   Il pourra servir de base à un futur entraînement sur EC2, après vérification.
 - `originals/svm/` conserve les deux scripts SVM initiaux.

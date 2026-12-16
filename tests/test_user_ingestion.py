@@ -69,6 +69,23 @@ def fresh_queue(app, tmp_path):
     state.active_row_idx = 0
 
 
+def test_production_etl_is_disabled_by_default(etl, monkeypatch):
+    monkeypatch.delenv("MUSICAI_PRODUCTION_ETL_ENABLED", raising=False)
+    monkeypatch.setattr(etl.boto3, "client", lambda *args: pytest.fail("S3 ne doit pas être appelé"))
+    etl._process_production(run_id="run-1")
+
+
+def test_production_etl_receives_airflow_run_id_when_enabled(etl, monkeypatch):
+    calls = []
+    production = types.ModuleType("musicai_production_etl")
+    production.run = lambda s3, bucket, run_id: calls.append((s3, bucket, run_id))
+    monkeypatch.setitem(sys.modules, "musicai_production_etl", production)
+    monkeypatch.setenv("MUSICAI_PRODUCTION_ETL_ENABLED", "true")
+    monkeypatch.setattr(etl.boto3, "client", lambda *args: "s3-client")
+    etl._process_production(run_id="run-1")
+    assert calls == [("s3-client", "test-bucket", "run-1")]
+
+
 def test_audio_requires_45_seconds_after_trim(app, monkeypatch, tmp_path):
     monkeypatch.setattr(app, "load_and_validate_audio", lambda *args, **kwargs: (np.ones(50), 1))
     monkeypatch.setattr(app, "trim_audio", lambda y, sr: y[:44])
@@ -156,6 +173,32 @@ def test_incomplete_upload_is_hidden_and_retry_is_idempotent(app, batch_session,
     assert saved.loc[0, "track_id"] == TRACK_ID
     marker = json.loads(s3_mock.get_object(Bucket=app.BUCKET, Key=f"{app.INGESTION_COMMIT_PREFIX}{TRACK_ID}.json")["Body"].read())
     assert marker["features"] == feature_key
+    assert marker["original"] == f"{app.ORIGINAL_MUSIC_PREFIX}{TRACK_ID}.wav"
+    assert s3_mock.get_object(Bucket=app.BUCKET, Key=marker["original"])["Body"].read() == b"original audio"
+
+
+def test_missing_original_fails_before_commit(app, batch_session, s3_mock, tmp_path):
+    (tmp_path / batch_session["name"]).unlink()
+    row = app.st.session_state.df_user_music_temp.iloc[0]
+    with pytest.raises(FileNotFoundError, match="original"):
+        app._save_one_tagged_row(s3_mock, row, app.st.session_state.features_user_temp, app.st.session_state.spectro_user)
+    result = s3_mock.list_objects_v2(Bucket=app.BUCKET, Prefix=f"{app.INGESTION_COMMIT_PREFIX}{TRACK_ID}.json")
+    assert result.get("KeyCount", 0) == 0
+
+
+def test_legacy_marker_retry_uploads_original(app, batch_session, s3_mock):
+    marker_key = f"{app.INGESTION_COMMIT_PREFIX}{TRACK_ID}.json"
+    marker = {
+        "track_id": TRACK_ID,
+        "features": f"{app.FEATURES_USER_PREFIX}features_track_{TRACK_ID}.csv",
+        "spectro": f"{app.SPECTRO_CSV_PREFIX}spectro_track_{TRACK_ID}.csv",
+    }
+    s3_mock.put_object(Bucket=app.BUCKET, Key=marker_key, Body=json.dumps(marker))
+    state = app.st.session_state
+    app._save_one_tagged_row(s3_mock, state.df_user_music_temp.iloc[0], state.features_user_temp, state.spectro_user)
+    updated = json.loads(s3_mock.get_object(Bucket=app.BUCKET, Key=marker_key)["Body"].read())
+    assert updated["original"] == f"{app.ORIGINAL_MUSIC_PREFIX}{TRACK_ID}.wav"
+    assert s3_mock.get_object(Bucket=app.BUCKET, Key=updated["original"])["Body"].read() == b"original audio"
 
 
 def test_save_failure_keeps_track_for_retry(app, batch_session, s3_mock, monkeypatch):

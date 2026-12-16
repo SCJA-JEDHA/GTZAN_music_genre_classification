@@ -45,15 +45,15 @@ configuration Streamlit ; la sérialisation par défaut est utilisée.
 
 ## Ingestion des morceaux utilisateurs
 
-- Un fichier doit durer au moins 45 secondes après retrait des silences en début et fin. Le segment de 15 à 45 secondes est analysé et, après validation du genre et sauvegarde, stocké sur S3 avec les features, les images et le nom saisi. Les éventuels silences à l'intérieur de ce segment sont conservés.
+- Un fichier doit durer au moins 45 secondes après retrait des silences en début et fin. Le segment de 15 à 45 secondes est analysé. Après validation du genre et sauvegarde, le fichier original complet est conservé sous `MUSIC_USER/originals/<track_id>.<extension>`, avec le segment, les features, les images et le nom saisi. Les éventuels silences à l'intérieur du segment sont conservés.
 - Chaque morceau reçoit un `track_id` unique. Les objets S3 et les deux CSV par morceau sont indépendants des noms d'origine et des autres sessions.
-- Le marqueur `MUSIC_USER/committed/<track_id>.json` est créé en dernier. Le DAG `01b_etl_csv_musicAI2` ne traite que les nouveaux CSV par morceau disposant de ce marqueur. Réessayer une sauvegarde incomplète utilise les mêmes clés ; une sauvegarde déjà terminée n'est pas réécrite.
+- Le marqueur `MUSIC_USER/committed/<track_id>.json` est créé en dernier et indique la clé du fichier original. Le DAG `01b_etl_csv_musicAI2` ne traite que les nouveaux CSV par morceau disposant de ce marqueur. Réessayer une sauvegarde incomplète utilise les mêmes clés ; une sauvegarde déjà terminée n'est pas réécrite. Un ancien marqueur peut être complété si le fichier original est encore présent dans la session.
 - Les CSV comportent `track_id`, `session_id`, `original_name`, `genre_user`, les prédictions et `pipeline_version`. La colonne `label` contient le genre validé dans les deux CSV. `date_heure` est enregistrée en UTC.
 - Le DAG lit `MUSIC_USER/features/` et `MUSIC_USER/spectro/` et écrit ses deux catalogues dans `MUSIC_USER/output/`. Il conserve les lignes historiques déjà présentes dans ces catalogues.
 - Les rôles AWS doivent notamment permettre la lecture des marqueurs et objets nécessaires, l'écriture des objets concernés et le listage des préfixes utilisés. Vérifier ces autorisations avant le déploiement.
 - Les boutons de fusion manuelle sont masqués par défaut. `ENABLE_CATALOG_ADMIN=true` les réactive pour tous les visiteurs : ce réglage **n'est pas une authentification** et nécessite une protection d'accès séparée.
 
-La sauvegarde n'est pas une transaction S3 : des objets sans marqueur peuvent subsister après un échec. Ils sont ignorés par le DAG et par la fusion manuelle ; une nouvelle tentative depuis la session les réutilise. Aucune durée de conservation ni suppression automatique à la déconnexion n'est configurée ici. Définir les droits d'accès, l'information des utilisateurs, la durée de conservation et une politique de nettoyage avant ouverture au public.
+La sauvegarde n'est pas une transaction S3 : des objets sans marqueur peuvent subsister après un échec. Ils sont ignorés par le DAG et par la fusion manuelle ; une nouvelle tentative depuis la session les réutilise. Les originaux complets des anciennes sessions ne sont pas reconstitués. Aucune durée de conservation ni suppression automatique à la déconnexion n'est configurée ici. Définir les droits d'accès, l'information des utilisateurs, la durée de conservation et une politique de nettoyage avant ouverture au public.
 
 ## Plan de migration des données historiques
 

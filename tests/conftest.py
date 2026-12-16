@@ -111,6 +111,7 @@ def batch_session(app, tmp_path):
     spectros_dir.mkdir()
 
     name = "song1.wav"
+    (tmp_path / name).write_bytes(b"original audio")
     sr = app.TARGET_SR
     y = np.sin(2 * np.pi * 220 * np.linspace(0, 2, sr * 2)).astype(np.float32)
 

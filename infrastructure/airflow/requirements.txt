@@ -4,6 +4,9 @@ apache-airflow-providers-amazon
 
 # Data
 pandas>=2.0
+librosa>=0.11,<0.12
+soundfile>=0.12
+pillow
 requests>=2.31.0,<3
 openpyxl
 psycopg2-binary
