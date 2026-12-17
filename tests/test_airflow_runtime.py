@@ -239,7 +239,10 @@ def test_scheduler_executes_task_on_celery_worker(tmp_path, compose_env):
         "AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL": "5",
         "AWS_EC2_METADATA_DISABLED": "true",
     }
-    dag = tmp_path / "musicai_runtime_smoke.py"
+    dag_dir = tmp_path / "dags"
+    dag_dir.mkdir(mode=0o755)
+    dag_dir.chmod(0o755)
+    dag = dag_dir / "musicai_runtime_smoke.py"
     dag.write_text(
         "from datetime import datetime\n"
         "from airflow import DAG\n"
@@ -251,8 +254,9 @@ def test_scheduler_executes_task_on_celery_worker(tmp_path, compose_env):
         "    PythonOperator(task_id='compute', python_callable=compute)\n",
         encoding="utf-8",
     )
+    dag.chmod(0o644)
     common = ["--network", network, "--mount", f"type=volume,source={logs},target=/opt/airflow/logs"]
-    common += ["--mount", f"type=bind,source={tmp_path},target=/opt/airflow/dags,readonly"]
+    common += ["--mount", f"type=bind,source={dag_dir},target=/opt/airflow/dags,readonly"]
     common += [
         "--mount",
         f"type=bind,source={ROOT / 'apps' / 'frontend' / 'audio_pipeline.py'},target=/opt/airflow/plugins/audio_pipeline.py,readonly",
@@ -295,10 +299,15 @@ def test_scheduler_executes_task_on_celery_worker(tmp_path, compose_env):
         for name, command in ((scheduler, ["scheduler"]), (worker, ["celery", "worker"])):
             containers.append(name)
             docker("run", "--detach", "--name", name, *common, IMAGE, *command)
+        docker(
+            "exec", scheduler, "python", "-c",
+            "from pathlib import Path; Path('/opt/airflow/dags/musicai_runtime_smoke.py').read_text()",
+        )
         deadline = time.monotonic() + 120
         ready = (
             "from airflow.models.serialized_dag import SerializedDagModel; "
-            "assert SerializedDagModel.get('musicai_runtime_smoke') is not None"
+            "assert SerializedDagModel.get('musicai_runtime_smoke') is not None, "
+            "'Synthetic DAG was not serialized by the scheduler'"
         )
         while True:
             result = docker("exec", scheduler, "python", "-c", ready, check=False)

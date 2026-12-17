@@ -17,6 +17,7 @@ on:
       - 'tests/test_airflow_runtime.py'
       - 'tests/conftest.py'
       - 'tests/requirements-test.txt'
+      - 'pytest.ini'
       - '.github/workflows/airflow.yml'
   pull_request:
     paths:
@@ -33,6 +34,7 @@ on:
       - 'tests/test_airflow_runtime.py'
       - 'tests/conftest.py'
       - 'tests/requirements-test.txt'
+      - 'pytest.ini'
       - '.github/workflows/airflow.yml'
   workflow_dispatch:
 
