@@ -46,7 +46,7 @@ def monitoring(monkeypatch):
 
 @pytest.mark.parametrize(
     ("count", "mismatches", "expected"),
-    [(49, 0, "skipped"), (50, 10, "ok"), (50, 11, "alert")],
+    [(24, 0, "skipped"), (25, 5, "ok"), (25, 6, "alert")],
 )
 def test_agreement_threshold_and_minimum(monitoring, count, mismatches, expected):
     df = pd.DataFrame({
@@ -60,11 +60,11 @@ def test_agreement_threshold_and_minimum(monitoring, count, mismatches, expected
 
 def test_model_comparisons_ignore_missing_values_independently(monitoring):
     df = pd.DataFrame({
-        "genre_user": ["rock"] * 60,
-        "genre_pred_feat": ["rock"] * 49 + [None] * 11,
-        "genre_pred_CNN": ["jazz"] * 60,
+        "genre_user": ["rock"] * 30,
+        "genre_pred_feat": ["rock"] * 24 + [None] * 6,
+        "genre_pred_CNN": ["jazz"] * 30,
     })
-    assert monitoring._model_agreement(df, "genre_pred_feat") == {"status": "skipped", "n_current": 49}
+    assert monitoring._model_agreement(df, "genre_pred_feat") == {"status": "skipped", "n_current": 24}
     assert monitoring._model_agreement(df, "genre_pred_CNN")["status"] == "alert"
     assert monitoring._model_agreement(df.drop(columns="genre_pred_CNN"), "genre_pred_CNN")["status"] == "skipped"
 
@@ -83,9 +83,9 @@ def test_window_and_small_sample_do_not_report_success(monitoring, s3_mock, tmp_
     current = monitoring._load_recent_batches(s3_mock)
     assert len(current) == 100
     assert current["sequence"].tolist() == list(range(20, 120))
-    short = pd.DataFrame({column: [1.0] * 49 for column in monitoring.FEATURE_COLUMNS})
+    short = pd.DataFrame({column: [1.0] * 24 for column in monitoring.FEATURE_COLUMNS})
     assert monitoring._run_drift_check(s3_mock, short, str(tmp_path / "report.html")) == {
-        "status": "skipped", "n_current": 49,
+        "status": "skipped", "n_current": 24,
     }
 
 
@@ -118,7 +118,7 @@ def test_data_drift_boundary(monitoring, s3_mock, tmp_path, monkeypatch, share, 
     presets.DataDriftPreset = lambda: None
     monkeypatch.setitem(sys.modules, "evidently", evidently)
     monkeypatch.setitem(sys.modules, "evidently.presets", presets)
-    frame = pd.DataFrame({column: [1.0] * 50 for column in monitoring.FEATURE_COLUMNS})
+    frame = pd.DataFrame({column: [1.0] * 25 for column in monitoring.FEATURE_COLUMNS})
     s3_mock.put_object(Bucket=monitoring.S3_BUCKET, Key=monitoring.REFERENCE_CSV_PATH, Body=frame.to_csv(index=False))
     result = monitoring._run_drift_check(s3_mock, frame, str(tmp_path / "report.html"))
     assert result["status"] == expected

@@ -49,6 +49,11 @@ import soundfile as sf
 from dotenv import load_dotenv
 from typing import Tuple, Any
 from audio_pipeline import load_and_validate_audio, validate_audio_duration
+from musicai_catalog import (
+    MUSIC_DATABASE_PREFIX, GENRES_PREFIX, MUSIC_USER_PREFIX, SPECTRO_USER_PREFIX,
+    FEATURES_USER_PREFIX, SPECTRO_CSV_PREFIX, MUSIC_FILES_PREFIX, ORIGINAL_MUSIC_PREFIX,
+    INGESTION_COMMIT_PREFIX, LIST_GENRES, collect_user_tracks, append_user_pca,
+)
 
 load_dotenv()
 
@@ -62,8 +67,6 @@ API_CALCUL_URL    = os.getenv("API_CALCUL_URL")
 s3 = boto3.client('s3')
 
 BUCKET               = os.getenv("AWS_BUCKET")
-MUSIC_DATABASE_PREFIX = "music-database/gtzan-dataset-music-genre-classification/Data/"
-GENRES_PREFIX        = MUSIC_DATABASE_PREFIX + "genres_original/"
 PCA_PREFIX           = MUSIC_DATABASE_PREFIX + "PCA/"
 PCA_PIPELINE         = "pca_pipeline.pkl"
 PCA_X_PCA            = "X_pca.csv"
@@ -75,10 +78,6 @@ HOP            = 512
 IMAGE_NX       = 432
 IMAGE_NY       = 288
 
-LIST_GENRES = [
-    'blues','classical','country','disco','hiphop',
-    'jazz','metal','pop','reggae','rock'
-]
 # commentaire  
 
 # CONFIG — MODE BATCH (colonne 2)
@@ -86,13 +85,6 @@ N_MUSIC_FILES   = 20                          # nb max de fichiers en file d'att
 M_DISPLAY_ROWS  = 12                          # nb de lignes affichées dans liste_music
 TIME_THRESHOLD  = 15                          # début du segment analysé (s)
 TIME_SEGMENT    = 30                          # durée du segment analysé (s)
-MUSIC_USER_PREFIX      = "MUSIC_USER/"                       # préfixe S3 des musiques taguées (dans le bucket existant)
-SPECTRO_USER_PREFIX    = MUSIC_USER_PREFIX + "spectrograms/"  # PNG harmo/percu (CNN)
-FEATURES_USER_PREFIX   = MUSIC_USER_PREFIX + "features/"      # 1 CSV features par session
-SPECTRO_CSV_PREFIX     = MUSIC_USER_PREFIX + "spectro/"       # 1 CSV catalogue spectro par session
-MUSIC_FILES_PREFIX     = MUSIC_USER_PREFIX + "music_files/"
-ORIGINAL_MUSIC_PREFIX  = MUSIC_USER_PREFIX + "originals/"
-INGESTION_COMMIT_PREFIX = MUSIC_USER_PREFIX + "committed/"
 FEATURES_USER_MERGED_CSV = MUSIC_USER_PREFIX + "features_music_user.csv"  # fusion de tous les CSV /features
 SPECTRO_USER_MERGED_CSV  = MUSIC_USER_PREFIX + "spectro_music_user.csv"   # fusion de tous les CSV /spectro
 BATCH_MAX_WORKERS = 4   # nb de fichiers analysés en parallèle (threads I/O-bound : appels API)
@@ -100,7 +92,12 @@ DEFAULT_VOLUME_PCT = 50 # volume de lecture par défaut (%)
 
 
 # HELPERS — AUDIO
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
+
+
+@st.cache_data(show_spinner=False, ttl=60, max_entries=4)
+def load_user_tracks_s3(bucket: str) -> pd.DataFrame:
+    return collect_user_tracks(boto3.client("s3"), bucket)
 
 @st.cache_data(show_spinner=False)
 def s3_key_exists(bucket: str, key: str) -> bool:
@@ -338,7 +335,7 @@ def get_recommendations(df_pca, track_name, genre, n_neighbors=4):
         return pd.DataFrame()
 
     genre_df = df_pca[df_pca["label"] == genre].copy()
-    if genre_df.empty or len(genre_df) <= n_neighbors:
+    if genre_df.empty:
         return genre_df
 
     name_col_list = [c for c in df_pca.columns if c.lower() in ("filename","name","track","file")]
@@ -346,16 +343,16 @@ def get_recommendations(df_pca, track_name, genre, n_neighbors=4):
         return genre_df.head(n_neighbors)
     name_col = name_col_list[0]
 
-    source = genre_df[genre_df[name_col].str.contains(track_name, na=False)]
+    source = genre_df[genre_df[name_col].isin([track_name, f"{track_name}.wav"])]
+    candidates = genre_df.drop(index=source.index)
     if source.empty:
         return genre_df.head(n_neighbors)
+    if len(candidates) <= n_neighbors:
+        return candidates
 
-    X = genre_df[pc_cols].values
-    nbrs = NearestNeighbors(n_neighbors=n_neighbors + 1, metric="euclidean").fit(X)
-    src_idx = source.index[0]
-    loc_idx = genre_df.index.get_loc(src_idx)
-    _, indices = nbrs.kneighbors(X[loc_idx:loc_idx+1])
-    return genre_df.iloc[indices[0][1:]]
+    nbrs = NearestNeighbors(n_neighbors=n_neighbors, metric="euclidean").fit(candidates[pc_cols].values)
+    _, indices = nbrs.kneighbors(source[pc_cols].iloc[:1].values)
+    return candidates.iloc[indices[0]]
 
 def get_recommendations_my_music(df_pca, pca_pipeline, my_features_clean, genre, n_neighbors=4):
     keywords = ["principal component", "princ_comp"]
@@ -477,6 +474,64 @@ def _effective_genre(row: pd.Series) -> str:
         if pd.notna(val) and val in LIST_GENRES:
             return val
     return "—"
+
+def _failed_prediction_columns(row: pd.Series) -> list[str]:
+    return [
+        column for column in ("genre_pred_feat", "genre_pred_CNN")
+        if not isinstance(row[column], str) or row[column] not in LIST_GENRES
+    ]
+
+
+def _retry_failed_predictions() -> None:
+    """Relance les API en échec en réutilisant les features et PNG de la session."""
+    st.session_state.load_locked = True
+    try:
+        with st.spinner("Relance des prédictions en échec…"):
+            for idx, row in st.session_state.df_user_music_temp.iterrows():
+                columns = _failed_prediction_columns(row)
+                if not columns:
+                    continue
+                name = row["name"]
+                display_name = row.get("original_name", name)
+                with cf.ThreadPoolExecutor(max_workers=2) as pool:
+                    futures = {}
+                    for column in columns:
+                        try:
+                            if column == "genre_pred_feat":
+                                features = st.session_state.batch_features_cache.get(name)
+                                if features is None or features.empty:
+                                    raise ValueError("features de session manquantes")
+                                future = pool.submit(call_predict_api, [features])
+                            else:
+                                images = st.session_state.spectro_user
+                                images = images[images["name"] == name]
+                                if len(images) != 1:
+                                    raise ValueError("spectrogrammes de session manquants")
+                                payload = {
+                                    f"{kind}_file": base64.b64encode(
+                                        Path(images.iloc[0][f"spectro_{kind}"]).read_bytes()
+                                    ).decode("ascii")
+                                    for kind in ("harmo", "percu")
+                                }
+                                future = pool.submit(call_predict_api_CNN, payload)
+                        except (OSError, ValueError, KeyError) as exc:
+                            st.error(f"Relance impossible — {display_name} ({column}) : {exc}")
+                            continue
+                        futures[future] = column
+                    for future in cf.as_completed(futures):
+                        column = futures[future]
+                        prediction = future.result()
+                        genre = revert_pred(prediction) if isinstance(prediction, (int, np.integer)) else prediction
+                        st.session_state.df_user_music_temp.loc[idx, column] = genre
+                        if not isinstance(genre, str) or genre not in LIST_GENRES:
+                            st.warning(f"Prédiction toujours en échec — {display_name} ({column}) : {genre}")
+            idx = st.session_state.active_row_idx
+            df = st.session_state.df_user_music_temp
+            if st.session_state.get("_active_played", False) and 0 <= idx < len(df):
+                st.session_state.predicted_genre = _effective_genre(df.iloc[idx])
+    finally:
+        st.session_state.load_locked = False
+
 
 def _sanitize_filename(filename: str) -> str:
     """Nettoie un nom de fichier uploadé pour un usage sûr comme clé S3 et comme valeur
@@ -1154,6 +1209,39 @@ def wake_space(name: str, base_url: str, timeout_s: int = 180) -> bool:
         status.update(label=f"❌ {name} : pas de réponse", state="error")
     return False
 
+
+def _render_version_info(path: Path) -> None:
+    try:
+        info = json.loads(path.read_text(encoding="utf-8"))
+        version = info["version"]
+        if not isinstance(version, str) or not re.fullmatch(
+            r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version,
+        ):
+            raise ValueError("version attendue au format MAJOR.MINOR.PATCH")
+        description, project_url = info["description"], info["project_url"]
+        if (
+            not isinstance(description, str) or not description
+            or not isinstance(project_url, str) or not project_url.startswith("https://")
+        ):
+            raise ValueError("description ou lien de projet invalide")
+        commit, commit_date = info["commit"], info["commit_date"]
+        if commit is None and commit_date is None:
+            updated = "Développement local — date du commit déployé non renseignée"
+        else:
+            if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+                raise ValueError("identifiant de commit invalide")
+            date = datetime.fromisoformat(commit_date)
+            if date.tzinfo is None:
+                raise ValueError("fuseau horaire du commit manquant")
+            updated = f"Mise à jour : {date.astimezone(timezone.utc):%d/%m/%Y %H:%M} UTC · commit `{commit[:8]}`"
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        st.error(f"Informations de version indisponibles : {exc}")
+        return
+    st.caption(f"Version : **{version}**")
+    st.caption(updated)
+    st.caption(f"{description}\n\n[{project_url}]({project_url})")
+
+
 with st.sidebar:
     st.markdown("### ⚙️ Paramètres spectrogramme")
     n_fft = st.selectbox("n_fft", [512, 1024, 2048, 4096, 8192], index=2)
@@ -1177,11 +1265,47 @@ with st.sidebar:
         for _name, _url in _spaces.items():
             if _url:
                 wake_space(_name, _url)
+    st.divider()
+    _render_version_info(Path(__file__).with_name("version.json"))
 
 
 # CHARGEMENT PCA (une seule fois par session)
 X_pca_df, pca_pipeline = load_pca_df_s3(PCA_PREFIX)
 df_pca = X_pca_df if X_pca_df is not None else pd.DataFrame()
+user_catalog_available = True
+try:
+    user_tracks = load_user_tracks_s3(BUCKET)
+except (BotoCoreError, ClientError, ValueError, KeyError, TypeError) as exc:
+    st.error(f"Catalogue utilisateur ETL indisponible : {exc}")
+    user_tracks = pd.DataFrame()
+    user_catalog_available = False
+if not user_tracks.empty:
+    if pca_pipeline is None:
+        st.warning("Morceaux utilisateur disponibles à l'écoute, mais projection PCA indisponible sans pipeline compatible.")
+    else:
+        try:
+            df_pca = append_user_pca(df_pca, user_tracks, pca_pipeline)
+        except (ValueError, KeyError, TypeError) as exc:
+            st.error(f"Projection PCA des morceaux utilisateur impossible : {exc}")
+
+
+def _database_track_label(track: str) -> str:
+    if not user_tracks.empty:
+        filename = track if track.endswith(".wav") else f"{track}.wav"
+        match = user_tracks[user_tracks["filename"] == filename]
+        if not match.empty:
+            row = match.iloc[0]
+            return f"{row['original_name']} [user {row['track_id'][:8]}]"
+    return track
+
+
+def _database_audio_key(genre: str, track: str) -> str:
+    filename = track if track.endswith(".wav") else f"{track}.wav"
+    if not user_tracks.empty:
+        match = user_tracks[(user_tracks["filename"] == filename) & (user_tracks["label"] == genre)]
+        if not match.empty:
+            return match.iloc[0]["audio_key"]
+    return f"{GENRES_PREFIX}{genre}/{filename}"
 
 
 # RANGÉE HAUTE — Sélection / Upload / Recommandations
@@ -1191,13 +1315,26 @@ row1_col1, row1_col2, row1_col3 = st.columns([1, 1, 1], gap="small")
 def _ctrl_db():
     st.markdown('<div class="section-title">📂 Sélection — Base de données</div>', unsafe_allow_html=True)
 
-    genres = list_genres()
+    st.button(
+        "Actualiser le catalogue", key="refresh_database_catalog",
+        help="Relire les morceaux publiés par l'ETL, sans relancer les API ni écrire sur S3.",
+        on_click=load_user_tracks_s3.clear, width="stretch",
+    )
+    if user_catalog_available:
+        st.caption(f"{len(user_tracks)} morceau(x) utilisateur publié(s) par l'ETL.")
+    else:
+        st.caption("Catalogue utilisateur indisponible ; seule la base GTZAN est affichée.")
+    genres = sorted(set(list_genres()) | (set(user_tracks["label"]) if not user_tracks.empty else set()))
     genre_sel = st.selectbox("Genre", genres or ["(vide)"], key="db_genre") if genres else None
     st.session_state['_genre_sel'] = genre_sel
     tracks = list_tracks(genre_sel) if genre_sel else []
-    track_sel = st.selectbox("Morceau", tracks, key="db_track") if tracks else None
+    if genre_sel and not user_tracks.empty:
+        tracks += [
+            Path(name).stem for name in user_tracks.loc[user_tracks["label"] == genre_sel, "filename"]
+        ]
+    track_sel = st.selectbox("Morceau", tracks, key="db_track", format_func=_database_track_label) if tracks else None
     st.session_state['_track_sel'] = track_sel
-    s3_key = f"{GENRES_PREFIX}{genre_sel}/{track_sel}.wav" if genre_sel and track_sel else None
+    s3_key = _database_audio_key(genre_sel, track_sel) if genre_sel and track_sel else None
 
     if st.button("▶ Play", key="btn_play_db", disabled=(s3_key is None), width='stretch'):
         if s3_key and s3_key_exists(BUCKET, s3_key):
@@ -1216,7 +1353,7 @@ def _ctrl_db():
         st.audio(st.session_state.db_audio_bytes, format="audio/wav")
 
 
-# RANGÉE HAUTE COL 2 — Batch load / up / down / play / save + liste_music
+# RANGÉE HAUTE COL 2 — Batch load / retry / up / down / play / save + liste_music
 def _render_liste_music():
     df = st.session_state.df_user_music_temp.reset_index(drop=True)
     if df.empty:
@@ -1289,12 +1426,21 @@ def _ctrl_my():
     can_down = next_idx < n_rows and pd.notna(df.iloc[next_idx]["genre_pred_CNN"])
     can_play = 0 <= st.session_state.active_row_idx < n_rows
     can_save = df["genre_user"].notna().any() and (df["genre_user"] != "").any()
+    can_retry = not st.session_state.load_locked and any(
+        _failed_prediction_columns(row) for _, row in df.iterrows()
+    )
 
-    b_load, b_up, b_down, b_play, b_save = st.columns(5)
+    b_load, b_retry, b_up, b_down, b_play, b_save = st.columns(6)
     with b_load:
         if st.button("📥", key="btn_load", disabled=load_disabled, width='stretch',
                       help="Load"):
             st.session_state.show_uploader = True
+    with b_retry:
+        st.button(
+            ":material/refresh:", key="btn_retry_predictions", disabled=not can_retry,
+            width="stretch", help="Relancer uniquement les prédictions API en échec",
+            on_click=_retry_failed_predictions,
+        )
     with b_up:
         if st.button("⬆", key="btn_up", disabled=not can_up, width='stretch', help="Up"):
             st.session_state.active_row_idx -= 1
@@ -1371,7 +1517,12 @@ def _ctrl_rec():
     rec_options = []
     if not df_pca.empty and src_genre:
         if source_choice == "database choice":
-            rec_df = get_recommendations(df_pca, src_track, src_genre)
+            if src_track.startswith("user_") and (
+                name_col is None or f"{src_track}.wav" not in df_pca[name_col].values
+            ):
+                rec_df = pd.DataFrame()
+            else:
+                rec_df = get_recommendations(df_pca, src_track, src_genre)
         elif my_features_clean is not None:
             rec_df = get_recommendations_my_music(df_pca, pca_pipeline, my_features_clean, src_genre)
         else:
@@ -1382,13 +1533,13 @@ def _ctrl_rec():
     rec_sel = st.selectbox(
         "Recommandation",
         rec_options if rec_options else ["(aucune recommandation disponible)"],
-        key="rec_track"
+        key="rec_track", format_func=_database_track_label,
     )
 
     if st.button("▶ Play", key="btn_play_rec",
                  disabled=(rec_sel == "(aucune recommandation disponible)" or not src_genre),
                  width='stretch'):
-        s3_key_rec = f"{GENRES_PREFIX}{src_genre}/{rec_sel}"
+        s3_key_rec = _database_audio_key(src_genre, rec_sel)
         if s3_key_exists(BUCKET, s3_key_rec):
             _ab = audio_bytes_s3(s3_key_rec)
             _y, _sr = load_audio_s3(s3_key_rec)

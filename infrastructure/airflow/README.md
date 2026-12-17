@@ -39,9 +39,154 @@ Aucun conteneur ni volume existant n'est arrêté ou modifié automatiquement.
 Les DAGs actifs sont `dags/01b_etl_concat_csv2.py` (catalogues utilisateurs)
 et `dags/02_monitoring_AF2.py` (monitoring sans réentraînement automatique).
 La CI [airflow.yml](../../.github/workflows/airflow.yml) vérifie leur syntaxe,
-la configuration Compose et les tests d'ingestion et de monitoring avec S3 simulé. Elle ne
-démarre pas la stack et ne déploie pas de Space. Elle remplace l'ancien brouillon
+la configuration Compose et les tests d'ingestion et de monitoring avec S3
+simulé. Elle construit aussi l'image et vérifie les imports réels des DAGs,
+les migrations et l'exécution d'une tâche par scheduler/Celery sur des services
+temporaires isolés. Elle n'exécute pas les DAGs métier et ne déploie pas de
+Space. Elle remplace l'ancien brouillon
 `09_airflow.yml.md`, qui n'était pas un workflow exécutable.
+
+### Configuration locale obligatoire
+
+Le fichier [airflow.env.example](airflow.env.example) décrit les variables à
+renseigner dans le `.env` local, ignoré par Git. Ne pas écraser un `.env`
+existant. Les connexions PostgreSQL, la clé Fernet et la clé secrète du
+webserver sont désormais obligatoires : Compose refuse une valeur absente
+ou vide, plutôt que d'utiliser des identifiants par défaut.
+
+Pour une base existante, conserver ses identifiants et sa clé Fernet.
+Changer `POSTGRES_PASSWORD` dans le `.env` ne change pas le mot de passe déjà
+stocké dans le volume PostgreSQL. Une rotation nécessite une opération SQL
+coordonnée avec la mise à jour des deux URI.
+
+Les URI de la base locale ont ces formes :
+
+```text
+AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:<mot-de-passe-encode>@postgres/airflow
+AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://airflow:<mot-de-passe-encode>@postgres/airflow
+```
+
+Le mot de passe brut va dans `POSTGRES_PASSWORD` ; l'encoder comme composant
+d'URL dans les deux URI. La clé `AIRFLOW__WEBSERVER__SECRET_KEY` doit être
+identique pour tous les services Airflow. Pour une installation neuve
+uniquement, générer les clés localement, sans les commiter :
+
+```powershell
+C:\Work\venv311_music\Scripts\python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+C:\Work\venv311_music\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Compose utilise son `.env` pour l'interpolation. Si `ENV_FILE_PATH` désigne un
+autre fichier, utiliser aussi `docker compose --env-file <chemin>` pour que les
+variables requises soient disponibles pendant cette interpolation.
+
+Les ports du webserver, de Flower et de l'inspection ngrok sont liés à
+`127.0.0.1`. Ngrok appartient au profil `tunnel` : un simple `docker compose up`
+ne le démarre plus. Ne pas activer ce profil avant configuration du contrôle
+d'accès ngrok. Aucun compte administrateur Airflow par défaut n'est créé ;
+créer un compte explicitement après l'initialisation, avec un mot de passe
+saisi interactivement :
+
+```powershell
+docker compose run --rm airflow-cli users create --username <nom> --firstname <prenom> --lastname <nom> --role Admin --email <email>
+```
+
+### Construction et validation isolée
+
+L'image reste sur Airflow 2.10.4 / Python 3.11. Les contraintes de dépendances
+maintiennent la compatibilité avec les providers présents dans l'image de
+base. Le build exécute `pip check` et échoue en cas d'incompatibilité ; APT
+échoue si un index n'a pas pu être actualisé. Les sources Debian utilisent
+HTTPS et aucune vérification TLS n'est désactivée.
+
+Sur un réseau avec une autorité de certification supplémentaire approuvée,
+fournir un bundle PEM via un secret BuildKit (pas via `COPY`) :
+
+```powershell
+docker build --secret "id=musicai_ca_bundle,src=$env:LOCALAPPDATA\MusicAI\ca-bundle.pem" -t musicai-airflow:2.10.4 infrastructure\airflow
+```
+
+Cette commande se lance depuis la racine du dépôt. Le bundle n'est pas
+conservé dans l'image et ne configure pas les connexions HTTPS à l'exécution :
+celles-ci nécessitent leur propre configuration de confiance si le réseau
+l'impose. Hors de ce réseau, `docker build` fonctionne sans ce secret.
+Compose utilise ce nom d'image par défaut (`AIRFLOW_IMAGE_NAME` permet de le
+changer). Après construction et configuration locale, lancer depuis ce dossier
+`docker compose up --no-build -d` pour utiliser l'image sans relancer un build
+sans certificat.
+
+Tests d'intégration, avec le VENV du projet et l'image construite :
+
+```powershell
+$env:MUSICAI_AIRFLOW_TEST_IMAGE = "musicai-airflow:2.10.4"
+C:\Work\venv311_music\Scripts\python.exe -m pytest tests\test_airflow_runtime.py -q --rootdir=. --timeout=600
+```
+
+Ces tests créent un réseau interne, PostgreSQL 16, Redis et des processus
+Airflow temporaires, sans port hôte, secret réel, appel AWS ni DAG métier
+exécuté. Une tâche synthétique doit aboutir et retourner son XCom. Les
+ressources créées sont supprimées en fin de test. L'absence de variable
+`MUSICAI_AIRFLOW_TEST_IMAGE` ignore explicitement ces tests Docker.
+
+### Catalogue utilisateur partagé avec MusicAI
+
+Les chemins S3, dont `OUTPUT_KEY_FEATURES` et `OUTPUT_KEY_SPECTRO`, et les
+57 noms de features sont définis une seule fois dans
+[`apps/frontend/musicai_catalog.py`](../../apps/frontend/musicai_catalog.py).
+Compose le monte en lecture seule sous `/opt/airflow/plugins/` pour les
+deux DAGs. Le frontend embarque le même fichier dans son snapshot HF.
+
+Le graphe ETL devient :
+
+```text
+start -> [concat_features, concat_spectro] -> publish_catalog -> process_production -> end
+```
+
+`publish_catalog` valide et publie les morceaux identifiés par `track_id`
+dans `MUSIC_USER/catalog/snapshots/<sha256>/{features,spectro}.csv`, puis écrit
+`MUSIC_USER/catalog/latest.json` en dernier. Les deux CSV de concaténation
+restent sous `MUSIC_USER/output/` pour préserver le monitoring et l'historique.
+Les fichiers audio/images existants ne sont ni déplacés ni supprimés.
+Les anciens enregistrements sans identifiant sont comptés dans les logs
+et restent hors publication, sans être retirés des CSV historiques.
+
+Le catalogue visible dans MusicAI n'est pas le catalogue d'entraînement :
+il ne garantit pas la déduplication audio et ne remplace pas `MUSIC_PROD/`.
+Le traitement de production reste désactivé tant que son activation n'est
+pas explicitement validée.
+
+**Application locale du nouveau montage** : mettre les deux DAGs en pause,
+attendre la fin des tâches en cours, puis, depuis `infrastructure/airflow`,
+recréer les seuls services Airflow avec l'image déjà construite :
+
+```powershell
+docker compose up --no-build -d --no-deps airflow-webserver airflow-scheduler airflow-dag-processor airflow-worker airflow-triggerer
+docker compose exec -T airflow-scheduler airflow dags list-import-errors
+```
+
+Ne pas utiliser `down -v`, ne pas relancer l'initialisation et ne pas changer
+les secrets. Cette évolution ne nécessite pas de rebuild Python. La recréation
+n'est pas effectuée automatiquement par les modifications du dépôt.
+Après vérification des imports, lancer un seul passage ETL puis remettre
+en pause ; `publish_catalog` doit réussir avant l'actualisation dans MusicAI.
+Le rôle S3 du worker doit autoriser lecture des entrées/assets et écriture
+sous `MUSIC_USER/catalog/` ; celui du frontend doit pouvoir lire ce préfixe
+et les segments audio. Un accès refusé remonte comme erreur, sans publication.
+
+### Diagnostic des erreurs de concaténation
+
+Dans Grid/Graph, ouvrir la première tâche `failed` (`concat_features` ou
+`concat_spectro`), puis les Logs de la dernière tentative. Les tâches
+`upstream_failed` ne donnent pas la cause initiale. Mettre le DAG en pause
+pendant une correction ; la pause n'arrête pas une exécution déjà en cours.
+
+Les dates S3 sont normalisées en UTC avant fusion. Les dates historiques
+acceptent des formats ISO mixtes, avec ou sans fractions de seconde, pour
+conserver le bon ordre des versions et le filtrage incrémental. Cela évite
+notamment le crash `TypeError: unhashable type: 'tzlocal'` de Pandas 2.1.4.
+Le test Docker `test_incremental_catalog_dates_with_runtime_pandas` vérifie
+la fusion et son idempotence avec les dépendances réelles de l'image,
+sans réseau ni identifiants de production.
 
 ### Prototype ETL des audios complets
 
@@ -98,10 +243,10 @@ modification nécessite une révision du catalogue avant tout réentraînement.
 Vérifier également les droits de stockage et la durée de conservation des
 audios complets.
 
-La construction Docker a réussi localement, mais APT a signalé des erreurs de
-certificat pour certains dépôts externes et pip des conflits entre dépendances
-installées. Ces avertissements restent à résoudre avant mise
-en production ; la validation d'une connexion PostgreSQL ne les couvre pas.
+La construction Docker avec bundle CA et `pip check`, les imports des deux
+DAGs, ainsi qu'une exécution scheduler/Celery sur PostgreSQL 16 ont été
+validés en environnement temporaire. Cela ne valide pas les accès S3/MLflow
+réels ni la qualité du traitement audio de production.
 
 ### Monitoring des données et des modèles
 
@@ -110,7 +255,7 @@ Le DAG de monitoring lit les 100 dernières lignes du catalogue de features
 et compare les distributions numériques à GTZAN avec Evidently 0.7.21.
 Il compare aussi séparément les prédictions SVM et CNN au genre validé par
 l'utilisateur. Les contrôles utilisent seulement les lignes exploitables
-pour chacun d'eux ; moins de 50 lignes donne le statut `skipped`, pas un succès.
+pour chacun d'eux ; moins de 25 lignes donne le statut `skipped`, pas un succès.
 
 Les seuils provisoires sont une alerte si au moins 50 % des variables dérivent
 ou si l'accord d'un modèle est inférieur à 80 %. Ces valeurs sont exploratoires,
@@ -136,9 +281,9 @@ des paramètres obligatoires avant activation. L'ancien DAG EC2 dans
 
 ### Accès distant
 
-La stack Compose contient déjà un service ngrok actif par défaut. Ne pas
-l'exposer en l'état : la configuration est prévue pour le développement local,
-publie le port d'inspection ngrok 4040 et comporte des identifiants par défaut.
+La stack Compose contient un service ngrok désactivé par défaut (profil
+`tunnel`). Ne pas l'exposer en l'état : la configuration est prévue pour le
+développement local et le tunnel nécessite une politique d'accès explicite.
 Avant toute exposition, prévoir un accès ngrok réservé aux identités autorisées,
 des identifiants Airflow robustes et la protection des ports locaux, puis
 vérifier le fonctionnement et la configuration de la stack. Le tunnel entrant
@@ -252,7 +397,7 @@ docker compose up -d
 ### 4. Accéder à l'interface
 
 - Ouvrez [http://localhost:8080](http://localhost:8080)
-- Identifiants par défaut : `airflow` / `airflow`
+- Utiliser le compte créé explicitement (aucun compte par défaut).
 
 ## 🧪 Utiliser les DAGs
 

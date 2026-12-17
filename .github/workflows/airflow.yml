@@ -8,9 +8,11 @@ on:
       - 'infrastructure/airflow_hf/**'
       - 'apps/frontend/**'
       - 'tests/test_user_ingestion.py'
+      - 'tests/test_user_catalog.py'
       - 'tests/test_airflow_monitoring.py'
       - 'tests/test_audio_fingerprint.py'
       - 'tests/test_production_etl.py'
+      - 'tests/test_airflow_runtime.py'
       - 'tests/conftest.py'
       - 'tests/requirements-test.txt'
       - '.github/workflows/airflow.yml'
@@ -20,9 +22,11 @@ on:
       - 'infrastructure/airflow_hf/**'
       - 'apps/frontend/**'
       - 'tests/test_user_ingestion.py'
+      - 'tests/test_user_catalog.py'
       - 'tests/test_airflow_monitoring.py'
       - 'tests/test_audio_fingerprint.py'
       - 'tests/test_production_etl.py'
+      - 'tests/test_airflow_runtime.py'
       - 'tests/conftest.py'
       - 'tests/requirements-test.txt'
       - '.github/workflows/airflow.yml'
@@ -60,8 +64,20 @@ jobs:
         env:
           ENV_FILE_PATH: /dev/null
           AIRFLOW_UID: '50000'
-          NGROK_AUTHTOKEN: unused-for-validation
+          POSTGRES_PASSWORD: unused-for-validation
+          AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://validation:validation@postgres/validation
+          AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://validation:validation@postgres/validation
+          AIRFLOW__CORE__FERNET_KEY: unused-for-config-validation
+          AIRFLOW__WEBSERVER__SECRET_KEY: unused-for-config-validation
         run: docker compose -f infrastructure/airflow/docker-compose.yaml config --quiet
 
       - name: Tester ingestion et monitoring Airflow sans AWS
-        run: python -m pytest tests/test_user_ingestion.py tests/test_airflow_monitoring.py tests/test_audio_fingerprint.py tests/test_production_etl.py -v --rootdir=. --timeout=300
+        run: python -m pytest tests/test_user_ingestion.py tests/test_user_catalog.py tests/test_airflow_monitoring.py tests/test_audio_fingerprint.py tests/test_production_etl.py -v --rootdir=. --timeout=300
+
+      - name: Construire et verifier les dependances de l'image Airflow
+        run: docker build -t musicai-airflow-validation:ci infrastructure/airflow
+
+      - name: Tester PostgreSQL 16 et une execution Celery sans AWS
+        env:
+          MUSICAI_AIRFLOW_TEST_IMAGE: musicai-airflow-validation:ci
+        run: python -m pytest tests/test_airflow_runtime.py -v --rootdir=. --timeout=600

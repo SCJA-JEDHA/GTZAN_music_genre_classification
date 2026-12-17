@@ -6,11 +6,13 @@ unitaires ciblés : si l'app plante au chargement (erreur d'import, exception
 dans le rendu initial...), ce test l'attrape.
 """
 from pathlib import Path
+import json
 import os
 import re
 import tomllib
 
 import boto3
+import pandas as pd
 import pytest
 from moto import mock_aws
 from streamlit.testing.v1 import AppTest
@@ -75,3 +77,84 @@ def test_catalog_admin_is_opt_in(monkeypatch, enabled):
         keys = {button.key for button in at.button}
         assert ("btn_merge_features" in keys) == enabled
         assert ("btn_merge_spectro" in keys) == enabled
+
+
+@pytest.mark.timeout(60)
+def test_retry_button_between_load_and_up_recovers_failed_api(s3_mock, monkeypatch):
+    import requests
+
+    calls = []
+
+    def predict(url, json, timeout):
+        calls.append(url)
+        assert url.endswith("predict_f")
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"prediction":["jazz"]}'
+        response.headers["Content-Type"] = "application/json"
+        return response
+
+    monkeypatch.setattr(requests, "post", predict)
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    assert not at.exception
+    assert at.button(key="btn_retry_predictions").disabled
+    at.session_state["df_user_music_temp"] = pd.DataFrame([{
+        "name": "song.wav", "original_name": "song.wav", "track_id": "retry-test",
+        "genre_pred_feat": "Erreur API : timeout", "genre_pred_CNN": "rock", "genre_user": None,
+    }])
+    at.session_state["batch_features_cache"] = {
+        "song.wav": pd.DataFrame([{"filename": "song.wav", "length": 100, "tempo": 120}]),
+    }
+    at.run()
+    keys = [button.key for button in at.button]
+    start = keys.index("btn_load")
+    assert keys[start:start + 3] == ["btn_load", "btn_retry_predictions", "btn_up"]
+    assert not at.button(key="btn_retry_predictions").disabled
+    at.button(key="btn_retry_predictions").click().run()
+    assert not at.exception
+    row = at.session_state["df_user_music_temp"].iloc[0]
+    assert row["genre_pred_feat"] == "jazz"
+    assert row["genre_pred_CNN"] == "rock"
+    assert pd.isna(row["genre_user"])
+    assert len(calls) == 1
+    assert at.button(key="btn_retry_predictions").disabled
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("state", ["local", "deployed", "invalid_json", "missing_date", "no_timezone"])
+def test_sidebar_version_info(s3_mock, monkeypatch, state):
+    version_path = Path(APP_PATH).with_name("version.json")
+    info = json.loads(version_path.read_text(encoding="utf-8"))
+    info["version"] = "2.3.4"
+    if state != "local":
+        info.update(commit="a" * 40, commit_date="2025-01-02T03:04:05+02:00")
+    if state == "missing_date":
+        info["commit_date"] = None
+    elif state == "no_timezone":
+        info["commit_date"] = "2025-01-02T03:04:05"
+    serialized = "invalid json" if state == "invalid_json" else json.dumps(info)
+    read_text = Path.read_text
+
+    def read_version(path, *args, **kwargs):
+        if path == version_path:
+            return serialized
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_version)
+    at = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    assert not at.exception
+    if state in {"invalid_json", "missing_date", "no_timezone"}:
+        assert any("Informations de version indisponibles" in error.value for error in at.sidebar.error)
+        assert not at.sidebar.caption
+        return
+    captions = [caption.value for caption in at.sidebar.caption]
+    assert captions[0] == "Version : **2.3.4**"
+    assert info["description"] in captions[2]
+    assert f'[{info["project_url"]}]({info["project_url"]})' in captions[2]
+    elements = list(at.sidebar.children.values())
+    assert elements.index(at.sidebar.button(key="wake_all")) < elements.index(at.sidebar.caption[0])
+    if state == "local":
+        assert "Développement local" in captions[1]
+        assert "Mise à jour" not in captions[1]
+    else:
+        assert captions[1] == "Mise à jour : 02/01/2025 01:04 UTC · commit `aaaaaaaa`"

@@ -1,4 +1,8 @@
 """Tests unitaires des helpers réseau de l'app : retry sur 429/5xx et réveil des Spaces."""
+import base64
+from pathlib import Path
+
+import pandas as pd
 import pytest
 import requests
 
@@ -90,6 +94,74 @@ def test_call_predict_api_reports_error_instead_of_raising(app, monkeypatch, no_
     import pandas as pd
     out = app.call_predict_api([pd.DataFrame([{"length": 1}])])
     assert isinstance(out, str) and out.startswith("Erreur API")
+
+
+@pytest.mark.parametrize("failed_column", ["genre_pred_feat", "genre_pred_CNN"])
+def test_retry_only_failed_prediction_preserves_session(app, batch_session, monkeypatch, failed_column):
+    state = app.st.session_state
+    state.df_user_music_temp.loc[0, failed_column] = "Erreur API : timeout"
+    original_rows = state.df_user_music_temp.copy(deep=True)
+    original_features = state.features_user_temp.copy(deep=True)
+    state._active_played = True
+    calls = []
+
+    def features_api(features):
+        calls.append("genre_pred_feat")
+        pd.testing.assert_frame_equal(features[0], state.batch_features_cache[batch_session["name"]])
+        return "jazz"
+
+    def cnn_api(payload):
+        calls.append("genre_pred_CNN")
+        assert base64.b64decode(payload["harmo_file"]) == b"fake-png"
+        assert base64.b64decode(payload["percu_file"]) == b"fake-png"
+        return app.LIST_GENRES.index("jazz")
+
+    monkeypatch.setattr(app, "call_predict_api", features_api)
+    monkeypatch.setattr(app, "call_predict_api_CNN", cnn_api)
+    monkeypatch.setattr(app, "compute_features", lambda *a, **k: pytest.fail("No audio recomputation"))
+    monkeypatch.setattr(app, "calcul_image_pour_CNN", lambda *a, **k: pytest.fail("No image recomputation"))
+    app._retry_failed_predictions()
+    expected = original_rows.copy()
+    expected.loc[0, failed_column] = "jazz"
+    pd.testing.assert_frame_equal(state.df_user_music_temp, expected)
+    pd.testing.assert_frame_equal(state.features_user_temp, original_features)
+    assert calls == [failed_column]
+    assert state.predicted_genre == "rock"  # User label takes precedence.
+    assert not state.load_locked
+    app._retry_failed_predictions()
+    assert calls == [failed_column]
+
+
+def test_retry_keeps_persistent_failures_retryable(app, batch_session, monkeypatch):
+    state = app.st.session_state
+    state.df_user_music_temp.loc[0, "genre_pred_feat"] = None
+    state.df_user_music_temp.loc[0, "genre_pred_CNN"] = "Erreur API : down"
+    monkeypatch.setattr(app, "call_predict_api", lambda features: "Erreur API : still down")
+    monkeypatch.setattr(app, "call_predict_api_CNN", lambda payload: "jazz")
+    warnings = []
+    monkeypatch.setattr(app.st, "warning", warnings.append)
+    app._retry_failed_predictions()
+    row = state.df_user_music_temp.iloc[0]
+    assert row["genre_pred_CNN"] == "jazz"
+    assert app._failed_prediction_columns(row) == ["genre_pred_feat"]
+    assert len(warnings) == 1 and "still down" in warnings[0]
+    assert not state.load_locked
+
+
+def test_retry_reports_missing_images_without_blocking_features(app, batch_session, monkeypatch):
+    state = app.st.session_state
+    state.df_user_music_temp.loc[0, ["genre_pred_feat", "genre_pred_CNN"]] = "Erreur API : down"
+    Path(state.spectro_user.iloc[0]["spectro_harmo"]).unlink()
+    monkeypatch.setattr(app, "call_predict_api", lambda features: "jazz")
+    monkeypatch.setattr(app, "call_predict_api_CNN", lambda payload: pytest.fail("Missing images"))
+    errors = []
+    monkeypatch.setattr(app.st, "error", errors.append)
+    app._retry_failed_predictions()
+    row = state.df_user_music_temp.iloc[0]
+    assert row["genre_pred_feat"] == "jazz"
+    assert row["genre_pred_CNN"] == "Erreur API : down"
+    assert len(errors) == 1 and "Relance impossible" in errors[0]
+    assert not state.load_locked
 
 
 # ── wake_space ──────────────────────────────────────────────────────────────

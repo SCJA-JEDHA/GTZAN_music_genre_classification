@@ -4,12 +4,13 @@ import json
 import queue
 import sys
 import types
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+from dateutil.tz import tzlocal, tzoffset
 
 
 TRACK_ID = "11111111-1111-4111-8111-111111111111"
@@ -258,3 +259,55 @@ def test_etl_ingests_committed_tracks_and_preserves_legacy_output(app, batch_ses
     assert features[features["track_id"] == TRACK_ID].iloc[0]["label"] == "rock"
     assert set(spectro["track_id"]) == {TRACK_ID, OTHER_ID}
     assert set(spectro["label"]) == {"rock"}
+    etl._publish_catalog()
+    from musicai_catalog import collect_user_tracks
+    tracks = collect_user_tracks(s3_mock, app.BUCKET)
+    assert set(tracks["track_id"]) == {TRACK_ID, OTHER_ID}
+    assert set(tracks["audio_key"]) == {f"{app.MUSIC_FILES_PREFIX}{track_id}.wav" for track_id in (TRACK_ID, OTHER_ID)}
+
+
+def test_etl_incremental_dates_accept_mixed_iso_formats(etl):
+    existing = pd.DataFrame([
+        {"source_key": "old.csv", "date": "2026-01-01 00:00:00+00:00"},
+        {"source_key": "track.csv", "date": "2026-12-17T12:00:00.123456+00:00"},
+    ])
+    newer = {
+        "key": "track.csv",
+        "last_modified": datetime(2026, 12, 17, 12, 0, 1, 123456, tzinfo=timezone.utc),
+    }
+    unchanged = {
+        "key": "old.csv", "last_modified": datetime(2026, 1, 1, tzinfo=timezone.utc),
+    }
+
+    assert etl._filter_unprocessed([unchanged, newer], existing) == [newer]
+
+
+@pytest.mark.parametrize("s3_timezone", [tzlocal(), tzoffset("S3", 7200)], ids=["tzlocal", "offset"])
+def test_etl_merge_dates_preserve_history_and_latest_version(etl, s3_mock, s3_timezone):
+    modified = datetime(2026, 12, 17, 14, 0, 1, 654321, tzinfo=s3_timezone)
+    previous_date = (modified.astimezone(timezone.utc) - timedelta(seconds=1)).isoformat()
+    existing = pd.DataFrame([
+        {"filename": "historic.wav", "label": "blues", "date": "2026-01-01 00:00:00+00:00"},
+        {"track_id": TRACK_ID, "label": "rock", "date": previous_date},
+    ])
+    before = existing.copy(deep=True)
+    filename = f"features_track_{TRACK_ID}.csv"
+    key = f"{etl.INPUT_PREFIX_FEATURES}{filename}"
+    s3_mock.put_object(
+        Bucket=etl.S3_BUCKET, Key=key,
+        Body=pd.DataFrame([{"track_id": TRACK_ID, "label": "jazz"}]).to_csv(index=False),
+    )
+    files = [{"key": key, "filename": filename, "last_modified": modified}]
+
+    merged = etl._merge_and_dedup(existing, files, s3_mock)
+
+    assert len(merged) == 2
+    assert merged.loc[merged["filename"] == "historic.wav", "label"].tolist() == ["blues"]
+    latest = merged.loc[merged["track_id"] == TRACK_ID].iloc[0]
+    assert latest["label"] == "jazz"
+    assert latest["date"] == pd.Timestamp(modified.astimezone(timezone.utc))
+    assert merged["date"].notna().all()
+    assert str(merged["date"].dtype) == "datetime64[ns, UTC]"
+    pd.testing.assert_frame_equal(existing, before)
+    reloaded = pd.read_csv(io.StringIO(merged.to_csv(index=False)))
+    assert etl._filter_unprocessed(files, reloaded) == []

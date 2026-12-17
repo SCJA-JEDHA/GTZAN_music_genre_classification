@@ -10,13 +10,15 @@ from botocore.exceptions import ClientError
 from airflow import DAG
 from airflow.operators.empty import EmptyOperator
 from airflow.operators.python import PythonOperator
+from musicai_catalog import (
+    FEATURES_USER_PREFIX, SPECTRO_CSV_PREFIX, INGESTION_COMMIT_PREFIX,
+    OUTPUT_KEY_FEATURES, OUTPUT_KEY_SPECTRO, publish_user_catalog,
+)
 
 S3_BUCKET = os.getenv("AWS_BUCKET")
-INPUT_PREFIX_FEATURES = "MUSIC_USER/features/"
-INPUT_PREFIX_SPECTRO = "MUSIC_USER/spectro/"
-COMMIT_PREFIX = "MUSIC_USER/committed/"
-OUTPUT_KEY_FEATURES = "MUSIC_USER/output/concatenated_features2.csv"
-OUTPUT_KEY_SPECTRO = "MUSIC_USER/output/concatenated_spectro2.csv"
+INPUT_PREFIX_FEATURES = FEATURES_USER_PREFIX
+INPUT_PREFIX_SPECTRO = SPECTRO_CSV_PREFIX
+COMMIT_PREFIX = INGESTION_COMMIT_PREFIX
 
 # Ne traiter que les fichiers déposés à partir de cette date
 PROCESS_SINCE = datetime(2026, 7, 19, tzinfo=timezone.utc)
@@ -64,7 +66,7 @@ def _filter_unprocessed(files: list, existing_df) -> list:
         return files
 
     existing_df = existing_df.copy()
-    existing_df["date"] = pd.to_datetime(existing_df["date"], utc=True, errors="coerce")
+    existing_df["date"] = pd.to_datetime(existing_df["date"], format="mixed", utc=True, errors="coerce")
     last_seen = existing_df.groupby("source_key")["date"].max().to_dict()
 
     unprocessed = []
@@ -84,7 +86,7 @@ def _merge_and_dedup(existing_df, new_files: list, s3):
         if len(df) != 1 or "track_id" not in df.columns or str(df.iloc[0]["track_id"]) != expected_id:
             raise ValueError(f"Catalogue invalide : {f['key']}")
         df["source_key"] = f["key"]
-        df["date"] = f["last_modified"]
+        df["date"] = f["last_modified"].astimezone(timezone.utc)
         new_dfs.append(df)
 
     if not new_dfs:
@@ -93,7 +95,7 @@ def _merge_and_dedup(existing_df, new_files: list, s3):
     parts = ([existing_df] if existing_df is not None else []) + new_dfs
     combined = pd.concat(parts, ignore_index=True)
 
-    combined["date"] = pd.to_datetime(combined["date"], utc=True, errors="coerce")
+    combined["date"] = pd.to_datetime(combined["date"], format="mixed", utc=True, errors="coerce")
     identified = combined["track_id"].notna() & combined["track_id"].astype(str).ne("")
     historic = combined[~identified]
     latest = combined[identified].sort_values("date").drop_duplicates(subset=["track_id"], keep="last")
@@ -142,6 +144,10 @@ def _process_production(**context):
     musicai_production_etl.run(boto3.client("s3"), S3_BUCKET, context["run_id"])
 
 
+def _publish_catalog():
+    publish_user_catalog(boto3.client("s3"), S3_BUCKET)
+
+
 default_args = {
     "owner": "airflow",
     "start_date": datetime(2026, 1, 1),
@@ -162,9 +168,10 @@ with DAG(
 
     concat_features = PythonOperator(task_id="concat_features", python_callable=_concat_features)
     concat_spectro = PythonOperator(task_id="concat_spectro", python_callable=_concat_spectro)
+    catalog = PythonOperator(task_id="publish_catalog", python_callable=_publish_catalog)
 
     production = PythonOperator(task_id="process_production", python_callable=_process_production)
 
     end = EmptyOperator(task_id="end")
 
-    start >> [concat_features, concat_spectro] >> production >> end
+    start >> [concat_features, concat_spectro] >> catalog >> production >> end

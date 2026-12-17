@@ -26,6 +26,76 @@ La publication est manuelle : lancer le workflow Streamlit avec
 `confirm_deploy` coché. Un push ou une fusion vers `dev` ne déploie plus le
 Space. Le snapshot ne contient ni historique Git, ni secrets locaux.
 
+## Version et identification du déploiement
+
+[`version.json`](version.json) centralise la version, la mention du projet et
+son lien GitHub. Ces informations s'affichent sous les boutons de réveil
+dans la barre latérale.
+
+- Format `MAJOR.MINOR.PATCH` : incrémenter `PATCH` pour une correction, `MINOR`
+  pour une fonctionnalité compatible et `MAJOR` pour une rupture de compatibilité.
+  Modifier ce seul fichier pour changer le numéro ou la mention du projet ;
+  un tag Git `vX.Y.Z` peut identifier les releases correspondantes.
+- Dans le dépôt, garder `commit` et `commit_date` à `null`. Sans métadonnées
+  de déploiement, l'interface indique explicitement « Développement local ».
+- Après validation des tests, le workflow manuel génère le snapshot avec
+  `prepare_hf_snapshot.py --stamp-version`. Il renseigne ces deux champs
+  **uniquement dans la copie déployée**, sans modifier le fichier source.
+  Un checkout non propre est refusé pour ne pas attribuer du code local
+  à un autre commit.
+- `commit` est le SHA complet du commit source `HEAD` ; `commit_date` est
+  sa date Git de commit (`%cI`, avec fuseau), affichée en UTC. Ce n'est
+  ni la date de build, ni celle du commit créé dans le Space Hugging Face.
+  Le couple version + SHA identifie précisément une révision déployée.
+- Des métadonnées absentes ou invalides déclenchent un message d'erreur visible,
+  jamais une date inventée.
+
+## Catalogue GTZAN et morceaux utilisateur ETL
+
+[`musicai_catalog.py`](musicai_catalog.py) centralise les chemins S3 partagés
+avec les deux DAGs, notamment `OUTPUT_KEY_FEATURES` et `OUTPUT_KEY_SPECTRO`.
+Les chemins d'ingestion existants et les deux CSV sous `MUSIC_USER/output/`
+restent inchangés : aucune migration ni suppression S3 n'est automatique.
+
+Après les deux concaténations, la tâche `publish_catalog` publie :
+
+```text
+MUSIC_USER/catalog/
+  snapshots/<sha256>/features.csv
+  snapshots/<sha256>/spectro.csv
+  latest.json
+```
+
+Le manifeste est écrit en dernier, après contrôle des identifiants, genres,
+features numériques finies et présence des audios/images. Une publication
+interrompue ne remplace pas le dernier snapshot complet. Les fichiers audio
+restent sous `MUSIC_USER/music_files/<track_id>.wav` : il s'agit du segment
+analysé de 30 secondes, cohérent avec les features, pas de l'original complet.
+
+La fonction `collect_user_tracks` lit uniquement cette publication ETL.
+Les morceaux apparaissent dans la sélection database, les recommandations
+et le graphique PCA, avec leur nom d'origine et un identifiant distinct.
+Leurs features sont transformées dans l'ordre attendu par le pipeline PCA
+existant, **sans le réentraîner ni modifier les artefacts GTZAN**.
+Un pipeline indisponible n'empêche pas l'écoute ; un message indique
+l'impossibilité de projeter les nouveaux morceaux.
+
+Le catalogue utilisateur est mis en cache 60 secondes. Le bouton
+« Actualiser le catalogue » permet de relire immédiatement le manifeste,
+sans appeler les API de prédiction ni écrire sur S3.
+
+Les anciennes lignes sans `track_id` restent conservées dans les sorties
+historiques, mais ne sont pas publiées automatiquement. Leur rapprochement
+audio/features/genre exige une reprise contrôlée, notamment en cas de noms
+réutilisés ou de labels contradictoires. Les dossiers de tests ne sont pas lus.
+Cette disponibilité à l'écoute ne vaut **ni validation anti-doublon audio,
+ni admissibilité au train, ni preuve d'utilisation par un entraînement**.
+Le catalogue `MUSIC_PROD/` et ses contrôles restent séparés et inchangés.
+
+Pour activer cette évolution : appliquer le montage partagé documenté dans
+le README Airflow, exécuter une fois le DAG ETL, puis actualiser le catalogue.
+Le Space doit aussi recevoir les nouveaux fichiers via son déploiement manuel.
+
 ## Compatibilité du pipeline PCA
 
 Le frontend et ses tests utilisent `scikit-learn==1.8.0`, version indiquée
@@ -45,6 +115,7 @@ configuration Streamlit ; la sérialisation par défaut est utilisée.
 
 ## Ingestion des morceaux utilisateurs
 
+- Le bouton de relance entre Load et Up réessaie uniquement les prédictions manquantes ou en échec pour les morceaux encore en session. Il réutilise les features et images déjà calculées, sans renvoyer les appels réussis, modifier les genres validés ni sauvegarder sur S3. Il est désactivé si aucune prédiction n'est à relancer. Les nouveaux échecs restent visibles et peuvent être réessayés.
 - Un fichier doit durer au moins 45 secondes après retrait des silences en début et fin. Le segment de 15 à 45 secondes est analysé. Après validation du genre et sauvegarde, le fichier original complet est conservé sous `MUSIC_USER/originals/<track_id>.<extension>`, avec le segment, les features, les images et le nom saisi. Les éventuels silences à l'intérieur du segment sont conservés.
 - Chaque morceau reçoit un `track_id` unique. Les objets S3 et les deux CSV par morceau sont indépendants des noms d'origine et des autres sessions.
 - Le marqueur `MUSIC_USER/committed/<track_id>.json` est créé en dernier et indique la clé du fichier original. Le DAG `01b_etl_csv_musicAI2` ne traite que les nouveaux CSV par morceau disposant de ce marqueur. Réessayer une sauvegarde incomplète utilise les mêmes clés ; une sauvegarde déjà terminée n'est pas réécrite. Un ancien marqueur peut être complété si le fichier original est encore présent dans la session.

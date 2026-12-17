@@ -73,7 +73,7 @@ jobs:
           python-version: '3.11'
 
       - name: Preparer un snapshot sans historique ni secrets locaux
-        run: python scripts/prepare_hf_snapshot.py apps/frontend "$RUNNER_TEMP/hf-frontend"
+        run: python scripts/prepare_hf_snapshot.py apps/frontend "$RUNNER_TEMP/hf-frontend" --stamp-version
 
       - name: Push vers le Space HuggingFace
         env:
