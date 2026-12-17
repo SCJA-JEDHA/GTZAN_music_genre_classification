@@ -9,6 +9,8 @@ on:
       - 'apps/frontend/**'
       - 'tests/test_user_ingestion.py'
       - 'tests/test_user_catalog.py'
+      - 'scripts/recover_legacy_user_music.py'
+      - 'tests/test_legacy_recovery.py'
       - 'tests/test_airflow_monitoring.py'
       - 'tests/test_audio_fingerprint.py'
       - 'tests/test_production_etl.py'
@@ -23,6 +25,8 @@ on:
       - 'apps/frontend/**'
       - 'tests/test_user_ingestion.py'
       - 'tests/test_user_catalog.py'
+      - 'scripts/recover_legacy_user_music.py'
+      - 'tests/test_legacy_recovery.py'
       - 'tests/test_airflow_monitoring.py'
       - 'tests/test_audio_fingerprint.py'
       - 'tests/test_production_etl.py'
@@ -72,7 +76,7 @@ jobs:
         run: docker compose -f infrastructure/airflow/docker-compose.yaml config --quiet
 
       - name: Tester ingestion et monitoring Airflow sans AWS
-        run: python -m pytest tests/test_user_ingestion.py tests/test_user_catalog.py tests/test_airflow_monitoring.py tests/test_audio_fingerprint.py tests/test_production_etl.py -v --rootdir=. --timeout=300
+        run: python -m pytest tests/test_user_ingestion.py tests/test_user_catalog.py tests/test_legacy_recovery.py tests/test_airflow_monitoring.py tests/test_audio_fingerprint.py tests/test_production_etl.py -v --rootdir=. --timeout=300
 
       - name: Construire et verifier les dependances de l'image Airflow
         run: docker build -t musicai-airflow-validation:ci infrastructure/airflow

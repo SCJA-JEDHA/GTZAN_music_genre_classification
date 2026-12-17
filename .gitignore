@@ -19,3 +19,4 @@ __pycache__/
 **/.streamlit/secrets.toml
 infrastructure/airflow/fernet_key.ipynb
 apps/api_predict_*/test_load_models.ipynb
+infrastructure/airflow/plugins/musicai_catalog.py

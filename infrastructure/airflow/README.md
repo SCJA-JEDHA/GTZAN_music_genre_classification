@@ -135,6 +135,8 @@ Les chemins S3, dont `OUTPUT_KEY_FEATURES` et `OUTPUT_KEY_SPECTRO`, et les
 [`apps/frontend/musicai_catalog.py`](../../apps/frontend/musicai_catalog.py).
 Compose le monte en lecture seule sous `/opt/airflow/plugins/` pour les
 deux DAGs. Le frontend embarque le même fichier dans son snapshot HF.
+Docker peut créer un fichier vide `plugins/musicai_catalog.py` comme point
+de montage local ; il est ignoré par Git, la source reste dans le frontend.
 
 Le graphe ETL devient :
 
@@ -172,6 +174,60 @@ en pause ; `publish_catalog` doit réussir avant l'actualisation dans MusicAI.
 Le rôle S3 du worker doit autoriser lecture des entrées/assets et écriture
 sous `MUSIC_USER/catalog/` ; celui du frontend doit pouvoir lire ce préfixe
 et les segments audio. Un accès refusé remonte comme erreur, sans publication.
+
+### Reprise des anciens segments utilisateur
+
+Depuis la racine du dépôt, le script
+[`recover_legacy_user_music.py`](../../scripts/recover_legacy_user_music.py)
+inventorie les anciens `features_<uuid>.csv`, sans écrire par défaut :
+
+```powershell
+python -m scripts.recover_legacy_user_music --env-file apps\frontend\.env --bucket <bucket>
+```
+
+Il associe les noms historiques aux WAV et images CNN existants, conserve les
+57 features et utilise `genre_user`, pas l'ancien `label=user`. Il exclut les
+dossiers de tests et les nouveaux fichiers `features_track_<uuid>.csv`.
+Un conflit de genre peut être résolu explicitement, par exemple :
+
+```powershell
+python -m scripts.recover_legacy_user_music --env-file apps\frontend\.env --bucket <bucket> --label-override "MUSIC_USER/music_files/003 - John Lennon - Imagine.wav=rock"
+```
+
+Une divergence de features reste bloquante même avec un genre imposé.
+Les cas bloqués sont affichés ; le code de sortie est alors **2**, y compris
+si les autres morceaux ont été récupérés. Le résumé indique séparément les
+nombres récupérables, bloqués et appliqués. La simulation vérifie les CSV et
+l'existence des assets ; le format réel des WAV est contrôlé à l'application.
+
+Après vérification, mettre les deux DAGs en pause et attendre la fin des
+tâches, puis reprendre la même commande avec `--apply`. Ajouter `--limit 1`
+permet un essai pilote. Le script crée un UUID stable par ancienne clé audio,
+copie les segments et images vers les chemins UUID et écrit les deux CSV
+compatibles ETL. Il régénère uniquement l'image d'affichage manquante, sans
+appel aux API de prédiction. Il accepte les WAV mono à 22050 Hz de 30 secondes,
+avec un nombre d'échantillons égal au champ `length`.
+
+Les anciennes données ne sont ni écrasées ni supprimées. Les ETag sources
+sont vérifiés, les nouveaux objets sont créés conditionnellement sans
+écrasement et le marqueur d'ingestion est écrit en dernier. Une relance
+identique réutilise les objets ; un contenu différent est refusé. Le
+marqueur conserve les clés/ETag sources, lignes CSV, correction de genre et
+empreintes des sorties. Ne pas modifier les sources entre deux tentatives.
+
+Ces données restent des **segments historiques** : aucun original complet
+n'est inventé, donc le traitement de production les ignore. L'association
+par nom ne prouve ni l'unicité acoustique ni la correspondance avec une
+version audio antérieure éventuellement remplacée. Une validation pour
+l'entraînement reste distincte.
+
+Lancer ensuite un seul passage ETL pour les publier, puis conserver les DAGs
+en pause. Le catalogue publié ne contient que les identifiants modernes ;
+les CSV historiques de concaténation peuvent encore contenir leurs anciennes
+lignes sans UUID. Leur nombre de lignes, utilisé par le monitoring actuel,
+ne doit donc pas être interprété comme un nombre de musiques distinctes.
+Sur un réseau d'entreprise, utiliser le bundle CA approuvé adapté à l'hôte ;
+ne jamais désactiver la vérification TLS.
 
 ### Diagnostic des erreurs de concaténation
 
