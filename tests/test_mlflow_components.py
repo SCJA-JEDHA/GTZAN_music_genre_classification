@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 API_FILE = REPO_ROOT / "apps" / "api_predict_features" / "API_music_predict.py"
-FEATURES_CSV = REPO_ROOT / "test_data" / "features_30_sec.csv"
+FEATURES_CSV = REPO_ROOT / "tests" / "test_data" / "features_30_sec.csv"
 
 MODEL_NAME = "MGC_features_SVM_baseline"
 MODEL_ALIAS = "production_classifier"

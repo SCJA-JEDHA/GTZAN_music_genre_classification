@@ -101,7 +101,7 @@ def test_missing_gtzan_fails_without_publishing(prod_etl, s3_mock):
 def test_real_fingerprint_quarantines_common_passage(prod_etl, s3_mock):
     if not shutil.which(os.getenv("FPCALC_PATH", "fpcalc")):
         pytest.skip("fpcalc non installé")
-    data = ROOT / "test_data"
+    data = ROOT / "tests" / "test_data"
     audio, rate = sf.read(data / "rock00016.wav")
     other, _ = sf.read(data / "disco00012.wav")
     combined = np.concatenate((other, audio[4 * rate:19 * rate] * 0.5, other))

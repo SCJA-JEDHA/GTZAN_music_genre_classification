@@ -10,7 +10,7 @@ en attente : un seul bouton load
 """
 # developped in streamlit==1.58.0
 # to launch the streamlit in local : 
-# streamlit run .\streamlit_music_app3.py --server.runOnSave true --logger.level=debug
+# streamlit run .\streamlit_music_app4.py --server.runOnSave true --logger.level=debug
 
 import io
 import time

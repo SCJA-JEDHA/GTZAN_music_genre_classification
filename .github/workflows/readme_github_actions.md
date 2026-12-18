@@ -23,7 +23,7 @@ caches Python et artefacts MLflow.
 | [frontend_streamlit.yml](frontend_streamlit.yml) | `apps/frontend` | Manuelle, `HF_STREAMLIT_SPACE_REPO` |
 | [api_model_predict.yml](api_model_predict.yml) | `apps/api_predict_features` | Manuelle, `HF_API_SPACE_REPO` |
 | [mlflow_server.yml](mlflow_server.yml) | `infrastructure/mlflow` | Manuelle, `HF_MLFLOW_SPACE_REPO` |
-| [airflow.yml](airflow.yml) | `infrastructure/airflow`, `infrastructure/airflow_hf` | Aucune |
+| [airflow.yml](airflow.yml) | `infrastructure/airflow` | Aucune |
 | [train_model.yml](train_model.yml) | `training/svm` | Entrainement manuel, pas de publication de Space |
 
 Configurer `HF_TOKEN`, `HF_USERNAME` et le depot cible dans GitHub Secrets.
@@ -35,7 +35,7 @@ Les secrets applicatifs restent dans les settings du Space, jamais dans l'image.
 Les configurations Airflow, le notebook de generation Fernet, les notebooks
 locaux de chargement des modeles et les fichiers generes ont ete retires du
 suivi Git, sans effacer leurs copies locales. Les images ajoutees localement
-dans `test_data` ne font pas partie de cette reorganisation.
+dans `tests/test_data` ne font pas partie de cette reorganisation.
 
 Retirer un fichier de l'index **ne supprime pas ses anciennes versions**.
 Des identifiants AWS et une cle Fernet ont ete detectes dans les fichiers

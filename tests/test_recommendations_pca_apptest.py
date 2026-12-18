@@ -4,7 +4,7 @@ Tests d'interaction (AppTest) — zone de droite : recommandations, écoute, gra
 Le bucket S3 factice (moto) contient, pour blues / rock / hiphop :
   - 6 morceaux par genre (petits wav synthétiques) sous genres_original/<genre>/,
   - un jeu PCA (X_pca.csv + pca_pipeline.pkl) construit à partir des vraies features
-    de test_data/features_30_sec.csv pour ces mêmes morceaux.
+    de tests/test_data/features_30_sec.csv pour ces mêmes morceaux.
 """
 import io
 import os

@@ -415,8 +415,6 @@ des identifiants Airflow robustes et la protection des ports locaux, puis
 vérifier le fonctionnement et la configuration de la stack. Le tunnel entrant
 n'est pas nécessaire pour que les DAGs accèdent à S3 ou MLflow.
 
-Repo de démonstration pour la journée **Intro Airflow + ETL** : installer Airflow proprement avec Docker Compose, comprendre les concepts clés (DAG, tâches, opérateurs, XCom), puis construire de vrais pipelines ETL — du plus simple (fichiers locaux) au plus réaliste (S3, PostgreSQL, MLflow).
-
 ## 🎯 Objectifs
 
 1. Déployer Airflow en local avec Docker Compose
@@ -430,12 +428,9 @@ Repo de démonstration pour la journée **Intro Airflow + ETL** : installer Airf
 - **Docker** et **Docker Compose** installés et lancés
 - Au moins **4 Go de RAM** alloués à Docker (macOS : Docker Desktop → *Settings* → *Resources* → *Memory*)
 
-Pour les DAGs `01` à `05` : aucun compte cloud nécessaire ✅
-
-Pour le DAG `06` et l'opérateur custom :
+Pour l'opérateur custom :
 - Un compte **AWS** avec un **bucket S3**
 - Une base **PostgreSQL** accessible (NeonDB, RDS, ou un conteneur Docker)
-- Un serveur **MLflow** avec un modèle enregistré (DAG `06` uniquement)
 
 ## 📁 Structure du repo
 
@@ -444,13 +439,10 @@ Pour le DAG `06` et l'opérateur custom :
 ├── docker-compose.yaml   # Stack Airflow complète (CeleryExecutor + Postgres + Redis)
 ├── Dockerfile            # Image Airflow 2.10.4 (Python 3.11) + dépendances Python
 ├── requirements.txt      # pandas, providers Postgres/AWS, mlflow, scikit-learn...
-├── dags/                 # Les DAGs, dans l'ordre pédagogique 👇
-│   ├── 01_parallel_tasks.py          # Dépendances & parallélisme
-│   ├── 02_taskgroups.py              # Organiser son graphe avec TaskGroup
-│   ├── 03_conditional_branching.py   # BranchPythonOperator & trigger rules
-│   ├── 04_etl_structure.py           # Squelette d'un ETL (design first!)
-│   ├── 05_covid_etl.py               # ETL réel : data.gouv.fr → pandas → CSV
-│   └── 06_mlflow_predict.py          # Prédiction batch depuis un registry MLflow
+├── dags/                 # DAGs et modules MusicAI
+│   ├── 01b_etl_concat_csv2.py        # Catalogue utilisateur
+│   ├── 02_monitoring_AF2.py          # Monitoring
+│   └── musicai_*.py                 # Modules utilisés par les DAGs
 ├── plugins/
 │   └── s3_to_postgres.py             # Opérateur custom : S3 → PostgreSQL
 ├── data/                 # Sortie des pipelines (volume monté sur /opt/airflow/data)
@@ -533,10 +525,6 @@ Les DAGs sont **en pause à la création** (comportement volontaire, configuré 
 2. Déclenchez-le manuellement avec le bouton ▶️ (*Trigger DAG*)
 3. Explorez les vues **Graph** et **Grid**, puis les **logs** de chaque tâche
 
-Suivez l'ordre `01 → 06` : chaque DAG introduit un concept qui sert au suivant.
-
-Pour le DAG `05_covid_etl`, les fichiers produits apparaissent dans le dossier `./data` de votre machine. Le DAG `06_mlflow_predict` nécessite la configuration des sections suivantes 👇
-
 ---
 
 ## 🔌 Connexions Airflow
@@ -581,7 +569,6 @@ Variables utilisées dans ce repo :
 | Clé | Valeur | Utilisée par |
 | --- | --- | --- |
 | `S3BucketName` | nom de votre bucket S3 | opérateur `S3ToPostgresOperator` (templating) |
-| `MLFLOW_TRACKING_URI` | URL de votre serveur MLflow (ex : `https://xxx.hf.space`) | DAG `06_mlflow_predict` |
 
 Dans le code, on y accède de deux façons :
 
@@ -652,21 +639,6 @@ transfer = S3ToPostgresOperator(
 
 Prérequis : les connexions `aws_default` et `postgres_default` (section Connexions ☝️) et la variable `S3BucketName`.
 
-## 🤖 DAG MLflow (`06_mlflow_predict`)
-
-Ce DAG illustre un cas MLOps classique : **une prédiction batch orchestrée par Airflow**.
-
-1. Il lit l'URL du serveur MLflow dans la variable `MLFLOW_TRACKING_URI`
-2. Il récupère les credentials AWS depuis la connexion `aws_default` (nécessaires pour lire les artefacts du modèle sur S3)
-3. Il charge le modèle depuis le **Model Registry** via son alias : `models:/ibm_attrition_detector@production`
-4. Il télécharge un jeu de données et prédit sur un échantillon
-
-Pour l'adapter à votre propre modèle, changez simplement `MODEL_URI` (format : `models:/<nom_du_modele>@<alias>`).
-
-À noter dans le code : les imports lourds (`mlflow`, `pandas`, `boto3`) sont faits **dans la fonction** et non en haut du fichier — le scheduler parse tous les DAGs en continu, des imports lourds au niveau module ralentissent tout Airflow.
-
----
-
 ## 🔧 Commandes utiles
 
 ```bash
@@ -678,9 +650,6 @@ docker compose down --volumes --remove-orphans
 
 # Rebuilder l'image après modification du requirements.txt
 docker compose build
-
-# Tester un DAG en CLI sans passer par l'UI
-docker compose exec airflow-scheduler airflow dags test 05_covid_etl
 
 # Lister les erreurs d'import de DAGs
 docker compose exec airflow-scheduler airflow dags list-import-errors

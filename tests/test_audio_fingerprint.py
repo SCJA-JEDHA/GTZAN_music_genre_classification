@@ -21,7 +21,7 @@ def test_common_passage_at_different_offsets_and_encodings(stem, duration, is_ma
     executable = os.getenv("FPCALC_PATH", "fpcalc")
     if not shutil.which(executable):
         pytest.skip("fpcalc non installé")
-    data = ROOT / "test_data"
+    data = ROOT / "tests" / "test_data"
     audio, sample_rate = sf.read(data / f"{stem}.wav")
     other, _ = sf.read(data / "disco00012.wav")
     start = int(4.37 * sample_rate)
@@ -48,7 +48,7 @@ def test_common_passage_late_in_long_recording(tmp_path):
     executable = os.getenv("FPCALC_PATH", "fpcalc")
     if not shutil.which(executable):
         pytest.skip("fpcalc non installé")
-    data = ROOT / "test_data"
+    data = ROOT / "tests" / "test_data"
     audio, sample_rate = sf.read(data / "rock00016.wav")
     other, _ = sf.read(data / "disco00012.wav")
     query = tmp_path / "long.flac"

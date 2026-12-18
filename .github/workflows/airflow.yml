@@ -5,7 +5,6 @@ on:
     branches: [main, dev, record_music_prod]
     paths:
       - 'infrastructure/airflow/**'
-      - 'infrastructure/airflow_hf/**'
       - 'apps/frontend/**'
       - 'tests/test_user_ingestion.py'
       - 'tests/test_user_catalog.py'
@@ -22,7 +21,6 @@ on:
   pull_request:
     paths:
       - 'infrastructure/airflow/**'
-      - 'infrastructure/airflow_hf/**'
       - 'apps/frontend/**'
       - 'tests/test_user_ingestion.py'
       - 'tests/test_user_catalog.py'
@@ -63,8 +61,7 @@ jobs:
 
       - name: Verifier la syntaxe des DAGs et plugins
         run: |
-          python -m compileall -q infrastructure/airflow/dags infrastructure/airflow/plugins infrastructure/airflow_hf/dags
-          bash -n infrastructure/airflow_hf/entrypoint.sh
+          python -m compileall -q infrastructure/airflow/dags infrastructure/airflow/plugins
 
       - name: Verifier Docker Compose sans secrets
         env:

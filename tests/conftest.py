@@ -15,7 +15,7 @@ import pour que ça ne casse jamais en CI (pas de vrai AWS/API nécessaire).
   le répertoire depuis lequel pytest est lancé (local, CI, etc.).
 - Ajoute apps/frontend/ au sys.path pour pouvoir `import audio_pipeline` sans dépendre
   du reste de l'app (pas de Streamlit/S3 chargés).
-- Expose TEST_DATA_DIR (racine_repo/test_data), ajustable via la variable
+- Expose TEST_DATA_DIR (racine_repo/tests/test_data), ajustable via la variable
   d'environnement TEST_DATA_DIR si besoin.
 """
 import os
@@ -171,7 +171,7 @@ STREAMLIT_DIR = REPO_ROOT / "apps" / "frontend"
 if str(STREAMLIT_DIR) not in sys.path:
     sys.path.insert(0, str(STREAMLIT_DIR))
 
-TEST_DATA_DIR = Path(os.environ.get("TEST_DATA_DIR", REPO_ROOT / "test_data"))
+TEST_DATA_DIR = Path(os.environ.get("TEST_DATA_DIR", REPO_ROOT / "tests" / "test_data"))
 
 
 @pytest.fixture(scope="session")

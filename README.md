@@ -8,12 +8,91 @@ L'API d'extraction audio se trouve dans [apps/api_features](apps/api_features/AP
 Les API de prédiction sont dans [apps/api_predict_features](apps/api_predict_features/README.md)
 et [apps/api_predict_cnn](apps/api_predict_cnn/API_music_predict_image.py).
 Le serveur MLflow se trouve dans [infrastructure/mlflow](infrastructure/mlflow/README.md).
-Airflow local se trouve dans [infrastructure/airflow](infrastructure/airflow/README.md)
-et sa variante Hugging Face dans [infrastructure/airflow_hf](infrastructure/airflow_hf/README.md).
+Airflow local se trouve dans [infrastructure/airflow](infrastructure/airflow/README.md).
 
 <p>Lien du dataset : https://www.kaggle.com/datasets/andradaolteanu/gtzan-dataset-music-genre-classification/data</p>
 <p>Lien de l'architecture : https://excalidraw.com/#json=AwdlGt14SUMsoFwYPisCY,k5MgvTOaVuygl5AQTSUjgg</p>
 <p>Lien de la revue de classification de musique : https://larevueia.fr/machine-learning-pour-la-classification-automatique-de-musiques-avec-python/</p>
+
+## Architecture de l'application
+
+```mermaid
+flowchart TD
+    U[Utilisateur] --> F[Frontend Streamlit]
+    F -->|features /predict_f| SVM[API de prédiction SVM]
+    F -->|spectrogrammes /predict-cnn| CNN[API de prédiction CNN]
+    SVM -->|genre prédit| F
+    CNN -->|genre prédit| F
+    F <-->|audio, catalogue, PCA| S3[(Amazon S3)]
+
+    S3 -->|morceaux utilisateur validés| ETL[Airflow : ETL catalogue]
+    ETL -->|catalogue MUSIC_USER| S3
+    S3 -->|catalogue publié et référence GTZAN| MON[Airflow : monitoring]
+    MON -->|métriques et rapports| ML[MLflow : suivi et registre]
+    MON -->|rapport| S3
+
+    S3 -->|audios et référence GTZAN| PROD[ETL MUSIC_PROD expérimental]
+    PROD -->|catalogue après contrôles| S3
+    S3 -->|GTZAN et MUSIC_PROD| TRAIN[Préparation et entraînement SVM / CNN]
+    TRAIN -->|runs, métriques, modèles| ML
+    ML -->|chargement des modèles enregistrés| SVM
+    ML -->|chargement des modèles enregistrés| CNN
+```
+
+### Flux principaux
+
+1. **Analyse et prédiction.** Le frontend lit des morceaux GTZAN ou reçoit
+   des fichiers utilisateur. Il calcule les caractéristiques et les
+   spectrogrammes, puis interroge séparément les API SVM et CNN. Il charge
+   aussi depuis S3 les artefacts PCA utilisés pour la projection et les
+   recommandations.
+2. **Catalogue d'écoute.** Après validation du genre et sauvegarde, le frontend
+   écrit les objets et le marqueur du morceau sous `MUSIC_USER/` dans S3.
+   L'ETL Airflow publie un catalogue versionné que le frontend peut relire.
+3. **Monitoring.** Un DAG Airflow compare le catalogue publié à GTZAN et
+   examine l'accord des prédictions avec les genres validés. Les métriques
+   et rapports sont enregistrés dans MLflow et S3 ; une alerte ne déclenche
+   pas automatiquement de réentraînement.
+4. **Données d'entraînement et modèles.** L'ETL `MUSIC_PROD` prévoit des
+   contrôles de doublons et un catalogue distinct de celui d'écoute. Il est
+   **expérimental et désactivé par défaut**. Les scripts mixtes préparent un
+   manifeste commun, entraînent des challengers SVM et CNN et enregistrent
+   leurs résultats dans MLflow. La promotion reste une décision distincte.
+
+L'API d'extraction audio `apps/api_features` expose également `/extract` ;
+le frontend actuel calcule ses features et images lui-même pour la prédiction.
+La stack Airflow locale utilise Docker Compose, Celery, Redis et PostgreSQL 16
+pour ses métadonnées et les résultats des tâches. Le serveur MLflow utilise
+son propre backend configuré et son stockage d'artefacts : il ne faut pas
+confondre sa base avec celle d'Airflow.
+
+### Organisation du dépôt
+
+```text
+apps/
+  frontend/              Interface Streamlit et traitement audio
+  api_features/          API d'extraction audio
+  api_predict_features/  API de prédiction SVM
+  api_predict_cnn/       API de prédiction CNN
+infrastructure/
+  airflow/               DAGs, plugins et stack Airflow locale
+  mlflow/                Serveur de suivi et registre des modèles
+training/
+  svm/                   Entraînement et promotion SVM
+  cnn/                   Entraînement CNN
+  z_originals/           Scripts et notebooks historiques
+  prepare_shared_dataset.py  Préparation du manifeste commun
+scripts/                 Préparation des snapshots et reprise historique
+tests/
+  test_data/             Données utilisées par les tests
+.github/workflows/       Validation, entraînement et publication
+```
+
+Les workflows GitHub Actions valident les composants ; la publication du
+frontend, de l'API SVM et de MLflow sur Hugging Face est manuelle. Le workflow
+SVM existant entraîne sur GTZAN seul et peut promouvoir un modèle si l'option
+est choisie ; les entraînements mixtes et le déploiement CNN ne sont pas
+automatisés par ces workflows. Voir le [guide des workflows](.github/workflows/readme_github_actions.md).
 
 ## Réentraînement SVM et CNN
 

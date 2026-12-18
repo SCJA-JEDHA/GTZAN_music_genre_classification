@@ -60,7 +60,7 @@ jobs:
           pip install -r training/svm/requirements.txt
           pip install pytest pytest-timeout "moto[s3]"
 
-      # train.py + promote.py sur un MLflow local (SQLite) et test_data/features_30_sec.csv
+      # train.py + promote.py sur un MLflow local (SQLite) et tests/test_data/features_30_sec.csv
       - name: Tests entraînement et promotion
         run: pytest tests/test_train_and_promote.py tests/test_train_model_features.py -v --rootdir=. --timeout=600
 
