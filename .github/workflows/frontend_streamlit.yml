@@ -1,0 +1,22 @@
+name: Sync streamlit vers HF Space
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_deploy:
+        description: 'Confirmer le remplacement du Space Streamlit apres validation'
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  select_branch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Choisir la branche du frontend
+        run: |
+          echo "Selectionnez record_music_prod pour executer le workflow de deploiement."
+          exit 1
