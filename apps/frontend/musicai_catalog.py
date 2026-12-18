@@ -164,11 +164,10 @@ def publish_user_catalog(s3: Any, bucket: str) -> None:
     print(f"[catalog] {len(tracks)} morceau(x) publie(s), snapshot {snapshot_id}")
 
 
-def collect_user_tracks(s3: Any, bucket: str) -> pd.DataFrame:
-    """Read one coherent ETL snapshot, never the upload queue or a partial pair."""
+def _load_user_catalog(s3: Any, bucket: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     body = _read_optional(s3, bucket, USER_CATALOG_LATEST_KEY)
     if body is None:
-        return pd.DataFrame(columns=TRACK_COLUMNS + FEATURE_COLUMNS)
+        return pd.DataFrame(), pd.DataFrame(columns=TRACK_COLUMNS + FEATURE_COLUMNS)
     manifest = json.loads(body)
     feature_key, spectro_key = _snapshot_keys(manifest["snapshot_id"])
     if (
@@ -180,13 +179,24 @@ def collect_user_tracks(s3: Any, bucket: str) -> pd.DataFrame:
     spectro = s3.get_object(Bucket=bucket, Key=spectro_key)["Body"].read()
     if _snapshot_id(features, spectro) != manifest["snapshot_id"]:
         raise ValueError("Integrite du snapshot utilisateur invalide")
-    tracks = _collect_frames(
-        _identified_rows(pd.read_csv(io.BytesIO(features)), "features"),
-        _identified_rows(pd.read_csv(io.BytesIO(spectro)), "spectro"),
-    )
+    feature_frame = _identified_rows(pd.read_csv(io.BytesIO(features)), "features")
+    spectro_frame = _identified_rows(pd.read_csv(io.BytesIO(spectro)), "spectro")
+    tracks = _collect_frames(feature_frame, spectro_frame)
     if len(tracks) != manifest["tracks"]:
         raise ValueError("Nombre de morceaux du manifeste incoherent")
+    return feature_frame, tracks
+
+
+def collect_user_tracks(s3: Any, bucket: str) -> pd.DataFrame:
+    """Read one coherent ETL snapshot, never the upload queue or a partial pair."""
+    _, tracks = _load_user_catalog(s3, bucket)
     return tracks
+
+
+def collect_user_catalog_features(s3: Any, bucket: str) -> pd.DataFrame:
+    """Read the validated snapshot's features, including dates and predictions."""
+    features, _ = _load_user_catalog(s3, bucket)
+    return features
 
 
 def append_user_pca(base: pd.DataFrame, tracks: pd.DataFrame, pipeline: Any) -> pd.DataFrame:

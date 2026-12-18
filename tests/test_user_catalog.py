@@ -163,6 +163,31 @@ def test_user_without_pca_is_listed_but_not_given_unprojected_recommendations(s3
         st.cache_data.clear()
 
 
+def test_database_lists_user_tracks_first_for_each_genre(s3_mock, catalogue_inputs):
+    st.cache_data.clear()
+    features, images = catalogue_inputs
+    features.loc[2, ["label", "genre_user"]] = "jazz"
+    images.loc[2, "label"] = "jazz"
+    for key, frame in ((catalog.OUTPUT_KEY_FEATURES, features), (catalog.OUTPUT_KEY_SPECTRO, images)):
+        s3_mock.put_object(Bucket=BUCKET, Key=key, Body=frame.to_csv(index=False))
+    for genre in ("blues", "jazz", "rock"):
+        for number in ("00002", "00001"):
+            s3_mock.put_object(Bucket=BUCKET, Key=f"{catalog.GENRES_PREFIX}{genre}/{genre}.{number}.wav", Body=b"wav")
+    catalog.publish_user_catalog(s3_mock, BUCKET)
+    try:
+        at = AppTest.from_file(APP_PATH, default_timeout=60).run()
+        assert not at.exception
+        assert at.selectbox(key="db_track").options == ["blues.00001", "blues.00002"]
+        for genre, track_id in (("jazz", OTHER_ID), ("rock", TRACK_ID)):
+            at.selectbox(key="db_genre").select(genre).run()
+            assert not at.exception
+            assert at.selectbox(key="db_track").options == [
+                f"same name.wav [user {track_id[:8]}]", f"{genre}.00001", f"{genre}.00002",
+            ]
+    finally:
+        st.cache_data.clear()
+
+
 @pytest.mark.timeout(180)
 def test_user_tracks_refresh_play_and_recommend_without_refitting(s3_mock, catalogue_inputs):
     st.cache_data.clear()
@@ -192,6 +217,11 @@ def test_user_tracks_refresh_play_and_recommend_without_refitting(s3_mock, catal
         at.button(key="refresh_database_catalog").click().run()
         assert not at.exception
         user_track = f"user_{TRACK_ID}"
+        assert at.selectbox(key="db_track").options == [
+            f"same name.wav [user {TRACK_ID[:8]}]",
+            f"same name.wav [user {OTHER_ID[:8]}]",
+            "rock.00001",
+        ]
         at.selectbox(key="db_track").select(user_track).run()
         assert not at.exception
         assert any("same name.wav [user" in option for option in at.selectbox(key="db_track").options)

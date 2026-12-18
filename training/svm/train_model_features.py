@@ -14,7 +14,6 @@ import pandas as pd
 from mlflow import MlflowClient
 from mlflow.models import infer_signature
 from sklearn.metrics import accuracy_score, f1_score
-from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.svm import SVC
@@ -74,6 +73,8 @@ def prepare_data(reference: pd.DataFrame, production: pd.DataFrame):
         raise ValueError(f"Statuts de déduplication non admissibles : {sorted(invalid_statuses)}")
     if reference["label"].isna().any():
         raise ValueError("Labels GTZAN manquants")
+    if reference["filename"].isna().any() or reference["filename"].astype(str).str.strip().eq("").any():
+        raise ValueError("Noms de fichiers GTZAN manquants")
     unknown_labels = set(production["label"]) - set(reference["label"])
     if unknown_labels:
         raise ValueError(f"Genres production absents de GTZAN : {sorted(unknown_labels)}")
@@ -89,30 +90,37 @@ def prepare_data(reference: pd.DataFrame, production: pd.DataFrame):
     return features, combined["label"], sources
 
 
-def train(reference: pd.DataFrame, production: pd.DataFrame, *, test_size: float, random_state: int):
+def train(reference: pd.DataFrame, production: pd.DataFrame, manifest: dict, *, random_state: int):
+    from training.shared_dataset import validate_manifest
+
+    validate_manifest(manifest, reference, production)
     features, labels, sources = prepare_data(reference, production)
-    X_train, X_test, y_train, y_test, _, test_sources = train_test_split(
-        features, labels, sources, test_size=test_size, random_state=random_state, stratify=labels,
-    )
+    partitions = {split: [row["combined_row"] for row in manifest["rows"] if row["split"] == split]
+                  for split in ("train", "validation", "test")}
+    X_train = features.loc[partitions["train"]]
+    y_train = labels.loc[partitions["train"]]
     encoder = LabelEncoder()
     y_train_encoded = encoder.fit_transform(y_train)
-    y_test_encoded = encoder.transform(y_test)
     model = Pipeline([
         ("scaler", StandardScaler()),
         ("classifier", SVC(kernel="rbf", C=10, gamma="scale", probability=True, random_state=random_state)),
     ])
     model.fit(X_train, y_train_encoded)
-    predictions = model.predict(X_test)
-    metrics = {
-        "test_accuracy_score": accuracy_score(y_test_encoded, predictions),
-        "test_F1": f1_score(y_test_encoded, predictions, average="weighted"),
-    }
-    for source in ("gtzan", "production"):
-        mask = test_sources.to_numpy() == source
-        if mask.any():
-            metrics[f"test_accuracy_{source}"] = accuracy_score(y_test_encoded[mask], predictions[mask])
-            metrics[f"test_rows_{source}"] = int(mask.sum())
-    return model, encoder, X_train, predictions, metrics
+    metrics = {}
+    for split in ("validation", "test"):
+        indices = partitions[split]
+        encoded = encoder.transform(labels.loc[indices])
+        predictions = model.predict(features.loc[indices])
+        metrics[f"{split}_accuracy_score"] = accuracy_score(encoded, predictions)
+        metrics[f"{split}_F1"] = f1_score(encoded, predictions, average="weighted")
+        if split == "test":
+            test_predictions = predictions
+            for source in ("gtzan", "production"):
+                mask = sources.loc[indices].to_numpy() == source
+                if mask.any():
+                    metrics[f"test_accuracy_{source}"] = accuracy_score(encoded[mask], predictions[mask])
+                    metrics[f"test_rows_{source}"] = int(mask.sum())
+    return model, encoder, X_train, test_predictions, metrics
 
 
 def main():
@@ -121,7 +129,7 @@ def main():
     production_input = parser.add_mutually_exclusive_group(required=True)
     production_input.add_argument("--production", help="CSV production dédupliqué local ou S3")
     production_input.add_argument("--production-manifest", help="Manifeste S3 du catalogue de production")
-    parser.add_argument("--test-size", type=float, default=0.2)
+    parser.add_argument("--shared-manifest", required=True, help="Manifeste commun préparé avant les entraînements")
     parser.add_argument("--random-state", type=int, default=42)
     args = parser.parse_args()
 
@@ -131,23 +139,27 @@ def main():
         production, manifest = _production_from_manifest(args.production_manifest)
     else:
         production, manifest = _read_csv(args.production), None
-    model, encoder, X_train, predictions, metrics = train(
-        reference, production, test_size=args.test_size, random_state=args.random_state,
-    )
+    with open(args.shared_manifest, encoding="utf-8") as file:
+        shared_manifest = json.load(file)
+    model, encoder, X_train, predictions, metrics = train(reference, production, shared_manifest, random_state=args.random_state)
     mlflow.set_tracking_uri(tracking_uri)
     mlflow.set_experiment("audio_classifier")
-    with mlflow.start_run():
+    with mlflow.start_run() as run:
         mlflow.log_params({
             "dataset": "GTZAN + production",
             "gtzan_rows": len(reference),
             "production_rows": len(production),
-            "test_size": args.test_size,
+            "shared_manifest": args.shared_manifest,
             "random_state": args.random_state,
             "gtzan_input": args.gtzan,
             "production_input": args.production_manifest or args.production,
         })
         mlflow.log_metrics(metrics)
         mlflow.log_dict({label: int(index) for index, label in enumerate(encoder.classes_)}, "label_mapping.json")
+        mlflow.log_dict(
+            {**shared_manifest, "run_id": run.info.run_id},
+            "training_data_manifest.json",
+        )
         if manifest is not None:
             mlflow.log_dict(manifest, "production_manifest.json")
         model_info = mlflow.sklearn.log_model(

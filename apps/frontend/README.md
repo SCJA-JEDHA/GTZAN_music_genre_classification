@@ -75,6 +75,8 @@ analysé de 30 secondes, cohérent avec les features, pas de l'original complet.
 La fonction `collect_user_tracks` lit uniquement cette publication ETL.
 Les morceaux apparaissent dans la sélection database, les recommandations
 et le graphique PCA, avec leur nom d'origine et un identifiant distinct.
+Dans la liste de chaque genre, les morceaux utilisateur sont affichés avant
+ceux de GTZAN.
 Leurs features sont transformées dans l'ordre attendu par le pipeline PCA
 existant, **sans le réentraîner ni modifier les artefacts GTZAN**.
 Un pipeline indisponible n'empêche pas l'écoute ; un message indique

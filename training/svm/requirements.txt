@@ -10,6 +10,7 @@ jupyter
 openpyxl
 requests>=2.31.0,<3
 boto3
+pillow
 gunicorn
 matplotlib 
 seaborn 

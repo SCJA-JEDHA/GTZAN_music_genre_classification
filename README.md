@@ -15,6 +15,44 @@ et sa variante Hugging Face dans [infrastructure/airflow_hf](infrastructure/airf
 <p>Lien de l'architecture : https://excalidraw.com/#json=AwdlGt14SUMsoFwYPisCY,k5MgvTOaVuygl5AQTSUjgg</p>
 <p>Lien de la revue de classification de musique : https://larevueia.fr/machine-learning-pour-la-classification-automatique-de-musiques-avec-python/</p>
 
+## Réentraînement SVM et CNN
+
+Le réentraînement mixte GTZAN + morceaux utilisateur est une procédure
+manuelle :
+
+1. **Examiner le monitoring et les données.** Une alerte Airflow peut aider à
+   décider d'un réentraînement, mais ne le déclenche pas. Vérifier les labels,
+   les doublons et les droits d'accès. Le catalogue d'écoute `MUSIC_USER` n'est
+   pas le catalogue d'entraînement `MUSIC_PROD` ; l'ETL qui alimente ce dernier
+   est encore expérimental et désactivé par défaut.
+2. **Préparer un instantané commun.** Rassembler les features GTZAN, les
+   spectrogrammes GTZAN et les catalogues features et images `MUSIC_PROD`
+   d'un même instantané. Le script de préparation crée un seul manifeste :
+   environ 64 % train, 16 % validation et 20 % test, stratifiés par genre.
+   Les morceaux sans paire d'images utilisable sont exclus des deux modèles
+   et leur motif figure dans le manifeste. Contrôler ces exclusions.
+3. **Entraîner les deux challengers.** Lancer séparément les scripts SVM et
+   CNN avec les mêmes entrées et le même manifeste. Le SVM ajuste sur train et
+   évalue validation et test ; le CNN ajuste sur train, choisit son époque sur
+   validation puis évalue sur test. Les deux vérifient les révisions des
+   données avant de commencer.
+4. **Contrôler les résultats.** Dans MLflow, vérifier que les deux runs ont
+   réussi, comparer leurs manifestes `training_data_manifest.json`, examiner
+   les métriques et les exclusions, puis évaluer les challengers. Comparer les
+   scores avec prudence si les modèles n'ont pas été évalués sur le même test.
+   Conserver l'instantané et le manifeste pour assurer la traçabilité.
+5. **Décider de la mise en production séparément.** Les scripts mixtes
+   enregistrent un alias `challenger` mais ne promeuvent pas automatiquement
+   les modèles. La promotion et le déploiement nécessitent une décision et
+   une vérification distinctes.
+
+Les prérequis, commandes et limites sont détaillés dans le
+[guide d'entraînement](training/README.md). Le workflow GitHub existant utilise
+un autre script SVM, limité à GTZAN ; son option de promotion peut être activée
+lors de son lancement manuel. Il ne lance pas cette procédure mixte.
+
+## Caractéristiques audio
+
 ### 1. Métadonnées et durée
 **length** : Le nombre total d'échantillons (samples) dans le fichier audio.
 C'est une mesure brute de la durée (30 secondes à 22050 Hz donnent environ 661 500 échantillons).

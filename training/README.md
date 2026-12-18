@@ -4,29 +4,105 @@
   Le workflow GitHub Actions utilise ce dossier. L'entraînement réel reste
   déclenché manuellement ; son comportement et ses paramètres sont inchangés.
 - `svm/train_model_features.py` est un point d'entrée séparé pour entraîner
-  un challenger sur GTZAN et un catalogue production. Il attend les colonnes
+  un challenger sur GTZAN et un catalogue production. `cnn/train_cnn.py`
+  entraîne un challenger CNN sur les mêmes morceaux et partitions. Les deux
+  utilisent le manifeste commun préparé ci-dessous. Le SVM attend les colonnes
   de features GTZAN ainsi que `track_id`, `session_id`, `label` et
   `dedup_status` (`clear` ou `reviewed_distinct`) pour chaque ligne production.
   Il rejette les statuts en attente, genres inconnus et valeurs non finies,
   puis journalise les métriques et le challenger dans MLflow sans promotion.
-  Exemple local :
+  Installer `svm/requirements.txt` pour le SVM et la préparation, ou
+  `cnn/requirements.txt` pour le CNN. Les commandes suivantes s'exécutent
+  depuis la racine du dépôt et nécessitent `MLFLOW_TRACKING_URI` pour les
+  entraînements.
 
+  D'abord préparer **une seule fois** les partitions communes :
   ```powershell
-  python training\svm\train_model_features.py --gtzan chemin\gtzan.csv --production chemin\production.csv
+  python -m training.prepare_shared_dataset --gtzan chemin\gtzan.csv --production-manifest s3://<bucket>/MUSIC_PROD/latest.json --gtzan-image-base chemin\Data --output chemin\partitions.json
   ```
 
-  Le prototype ETL peut publier deux catalogues et un manifeste commun. Pour
-  consommer le catalogue features d'un instantané :
+  La préparation lit les deux catalogues de l'instantané `MUSIC_PROD`. Par
+  défaut elle cherche les images GTZAN dans `Data/img_harmo/<genre>/` et
+  `Data/img_percu/<genre>/`, avec le nom transformé par l'ancien script CNN
+  (`.wav` vers `.png`, puis `.0` vers `0`). Un CSV alternatif peut être
+  fourni avec `--gtzan-images` : colonnes `filename`, `label`, `harmo_path`,
+  `percu_path`. Les chemins relatifs sont résolus depuis `--gtzan-image-base`.
+
+  Pour des catalogues locaux, remplacer `--production-manifest` par
+  `--production chemin\features.csv --production-images chemin\images.csv
+  --production-image-base chemin\images` ; le CSV images production utilise
+  `track_id`, `session_id`, `label`, `dedup_status`, `harmo_key`, `percu_key`.
+  Les racines d'images peuvent également être des URI S3. Les métadonnées
+  contradictoires et les erreurs d'accès interrompent la préparation.
+
+  Un morceau absent du catalogue images ou dont une image est absente,
+  illisible ou de dimensions différentes de 256 × 128 est exclu des **deux**
+  modèles et apparaît avec son motif dans `partitions.json`. Aucun fichier
+  source n'est supprimé. La préparation échoue si un genre disparaît ou si
+  les données restantes ne permettent pas une stratification. Contrôler la
+  liste des exclusions avant entraînement ; notamment, l'ancien CNN excluait
+  `jazz.00054.wav`.
+
+  Par défaut, on réserve 20 % au test puis 20 % des 80 % restants à la
+  validation : environ 64 % train, 16 % validation, 20 % test, avec
+  stratification par genre et arrondis selon les effectifs. Les proportions
+  et la graine se définissent à la préparation uniquement. Le SVM ajuste son
+  modèle sur train et calcule les scores de validation et test ; le CNN ajuste
+  sur train, choisit son époque sur la loss de validation, puis évalue le
+  modèle retenu sur test. Il ne faut pas utiliser test pour choisir le modèle.
+  Les images d'entraînement CNN sont éventuellement retournées horizontalement
+  ensemble ; validation et test ne sont pas augmentés.
+
+  Ensuite, réutiliser le **même fichier** et les mêmes entrées :
 
   ```powershell
-  python training\svm\train_model_features.py --gtzan s3://<bucket>/<gtzan.csv> --production-manifest s3://<bucket>/MUSIC_PROD/latest.json
+  python -m training.svm.train_model_features --gtzan chemin\gtzan.csv --production-manifest s3://<bucket>/MUSIC_PROD/latest.json --shared-manifest chemin\partitions.json
+  python -m training.cnn.train_cnn --gtzan chemin\gtzan.csv --production-manifest s3://<bucket>/MUSIC_PROD/latest.json --shared-manifest chemin\partitions.json
   ```
 
-  L'URI GTZAN, l'URI du manifeste et le contenu du manifeste sont journalisés
-  dans MLflow. Le workflow existant n'utilise pas encore ce script. L'ETL
+  Avec des CSV locaux, utiliser `--production chemin\features.csv` dans les
+  deux commandes. Chaque lancement vérifie les identités, labels, révisions
+  des features et SHA-256 des images avant entraînement et échoue si une
+  entrée a changé. Il faut donc conserver un instantané stable : si
+  `latest.json` a changé, utiliser le catalogue correspondant ou refaire la
+  préparation et **les deux** entraînements. Ces vérifications ne prouvent
+  pas que des images associées à tort dans un catalogue correspondent
+  acoustiquement au morceau : les catalogues doivent être fiables.
+
+  L'URI GTZAN, l'URI du catalogue et, si fourni, le manifeste de production
+  sont journalisés dans MLflow. Les workflows existants n'utilisent pas ces
+  scripts mixtes. L'ETL
   reste expérimental et désactivé ; ne pas attribuer manuellement `clear` à un
   morceau non vérifié. Une erreur de détection ou de revue peut introduire des
   doublons et fausser l'évaluation train/test.
+
+  Chaque nouveau run des deux scripts enregistre l'artefact MLflow
+  `training_data_manifest.json`, consultable dans les artefacts du run lié à
+  la version du modèle. Comparer les lignes de ces deux artefacts pour confirmer
+  qu'ils utilisent le même manifeste. Chaque ligne indique sa source, son rang dans le
+  fichier source, son nom GTZAN ou son `track_id` et `session_id` production,
+  son label, sa révision et sa partition effective : `train`, `validation`,
+  `test` ou `excluded`. Les lignes incluses contiennent aussi les chemins et
+  révisions des images.
+  La révision SHA-256 couvre le label et les valeurs numériques utilisées,
+  avec leurs noms et leur ordre. Elle permet de comparer une ligne à une version
+  conservée du catalogue ; elle ne permet pas de reconstituer les features.
+  Les chemins des données restent dans les paramètres du run.
+
+  Considérer uniquement les runs terminés avec succès et leur modèle associé.
+  `train` signifie utilisé pour ajuster ce modèle ; `validation` sert au suivi
+  et à la sélection d'époque CNN ; `test` signifie évalué, pas entraîné,
+  **pour ce run**. Une même ligne peut avoir une autre partition
+  dans un autre run. Pour savoir si une révision est utilisée par le challenger
+  ou le modèle de production, consulter le manifeste du run associé à l'alias
+  correspondant. Sans manifeste pour un ancien modèle, son utilisation des
+  données est **inconnue**, pas « jamais entraînée ».
+
+  Ce suivi ne modifie ni l'admissibilité des morceaux ni la sélection des
+  données : le catalogue d'écoute `MUSIC_USER` n'est pas le catalogue
+  `MUSIC_PROD` dédupliqué. Le script GTZAN seul `train.py` ne
+  produit pas ce manifeste ; aucune interface globale de statut n'est
+  encore fournie.
 - `originals/cnn/` conserve le script CNN initial, ses notebooks et ses notes.
   Il pourra servir de base à un futur entraînement sur EC2, après vérification.
 - `originals/svm/` conserve les deux scripts SVM initiaux.

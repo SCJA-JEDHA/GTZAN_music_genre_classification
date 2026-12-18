@@ -147,7 +147,7 @@ start -> [concat_features, concat_spectro] -> publish_catalog -> process_product
 `publish_catalog` valide et publie les morceaux identifiés par `track_id`
 dans `MUSIC_USER/catalog/snapshots/<sha256>/{features,spectro}.csv`, puis écrit
 `MUSIC_USER/catalog/latest.json` en dernier. Les deux CSV de concaténation
-restent sous `MUSIC_USER/output/` pour préserver le monitoring et l'historique.
+restent sous `MUSIC_USER/output/` pour préserver l'historique.
 Les fichiers audio/images existants ne sont ni déplacés ni supprimés.
 Les anciens enregistrements sans identifiant sont comptés dans les logs
 et restent hors publication, sans être retirés des CSV historiques.
@@ -224,8 +224,7 @@ l'entraînement reste distincte.
 Lancer ensuite un seul passage ETL pour les publier, puis conserver les DAGs
 en pause. Le catalogue publié ne contient que les identifiants modernes ;
 les CSV historiques de concaténation peuvent encore contenir leurs anciennes
-lignes sans UUID. Leur nombre de lignes, utilisé par le monitoring actuel,
-ne doit donc pas être interprété comme un nombre de musiques distinctes.
+lignes sans UUID ; le monitoring ne les utilise plus.
 Sur un réseau d'entreprise, utiliser le bundle CA approuvé adapté à l'hôte ;
 ne jamais désactiver la vérification TLS.
 
@@ -307,8 +306,16 @@ réels ni la qualité du traitement audio de production.
 ### Monitoring des données et des modèles
 
 L'ETL conserve les morceaux utilisateur validés dans les catalogues S3.
-Le DAG de monitoring lit les 100 dernières lignes du catalogue de features
-et compare les distributions numériques à GTZAN avec Evidently 0.7.21.
+Le DAG de monitoring lit le dernier snapshot publié, après validation du
+manifeste, de l'intégrité et des identifiants. Il sélectionne les 100 dernières
+versions par date ETL UTC, puis compare les distributions numériques à GTZAN
+avec Evidently 0.7.21. En cas de date absente ou invalide, il échoue explicitement.
+Sans snapshot ou sans morceaux publiés, les contrôles sont `skipped`.
+Les reprises historiques publiées sont incluses et portent leur date de
+reprise ETL, pas nécessairement leur date d'enregistrement d'origine.
+Les anciennes lignes sans UUID sont exclues, sans suppression des CSV bruts.
+Un UUID correspond à un enregistrement : cette sélection ne détecte pas les
+doublons acoustiques entre identifiants différents.
 Il compare aussi séparément les prédictions SVM et CNN au genre validé par
 l'utilisateur. Les contrôles utilisent seulement les lignes exploitables
 pour chacun d'eux ; moins de 25 lignes donne le statut `skipped`, pas un succès.

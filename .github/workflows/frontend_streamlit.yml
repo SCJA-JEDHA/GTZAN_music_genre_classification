@@ -23,7 +23,7 @@ on:
       confirm_deploy:
         description: 'Confirmer le remplacement du Space Streamlit apres validation'
         type: boolean
-        default: false
+        default: true
         required: true
 
 permissions:

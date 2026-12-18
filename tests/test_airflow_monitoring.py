@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import sys
 import types
 from pathlib import Path
@@ -7,6 +8,9 @@ import numpy as np
 import pandas as pd
 import pytest
 from botocore.exceptions import ClientError
+
+import musicai_catalog as catalog
+from test_user_catalog import catalogue_inputs
 
 
 @pytest.fixture
@@ -77,12 +81,49 @@ def test_absent_catalog_is_skipped_and_other_s3_errors_propagate(monitoring, s3_
     assert exc.value.response["Error"]["Code"] == "NoSuchBucket"
 
 
-def test_window_and_small_sample_do_not_report_success(monitoring, s3_mock, tmp_path):
-    df = pd.DataFrame({"genre_user": ["rock"] * 120, "genre_pred_feat": ["rock"] * 120, "sequence": range(120)})
-    s3_mock.put_object(Bucket=monitoring.S3_BUCKET, Key=monitoring.OUTPUT_KEY_FEATURES, Body=df.to_csv(index=False))
+def test_window_uses_most_recent_etl_dates_not_snapshot_order(monitoring, s3_mock, monkeypatch):
+    dates = pd.date_range("2026-01-01", periods=120, freq="h", tz="UTC")
+    df = pd.DataFrame({
+        "track_id": [f"{i:08d}-0000-4000-8000-000000000000" for i in range(120)],
+        "date": dates.astype(str), "sequence": range(120),
+    }).sample(frac=1, random_state=42)
+    monkeypatch.setattr(monitoring, "collect_user_catalog_features", lambda s3, bucket: df)
     current = monitoring._load_recent_batches(s3_mock)
     assert len(current) == 100
     assert current["sequence"].tolist() == list(range(20, 120))
+
+
+@pytest.mark.parametrize("date", [None, "invalid"])
+def test_invalid_published_etl_date_fails_explicitly(monitoring, s3_mock, monkeypatch, date):
+    frame = pd.DataFrame({"track_id": ["id"], "date": [date]})
+    monkeypatch.setattr(monitoring, "collect_user_catalog_features", lambda s3, bucket: frame)
+    with pytest.raises(ValueError, match="date"):
+        monitoring._load_recent_batches(s3_mock)
+
+
+def test_monitoring_reads_only_valid_published_tracks(monitoring, s3_mock, catalogue_inputs):
+    features, images = catalogue_inputs
+    features["date"] = ["2026-01-01", "2026-12-17T10:00:00Z", "2026-12-16T10:00:00Z"]
+    features["genre_pred_feat"] = ["blues", "rock", "jazz"]
+    features["genre_pred_CNN"] = ["blues", "jazz", "rock"]
+    for key, frame in ((catalog.OUTPUT_KEY_FEATURES, features), (catalog.OUTPUT_KEY_SPECTRO, images)):
+        s3_mock.put_object(Bucket=monitoring.S3_BUCKET, Key=key, Body=frame.to_csv(index=False))
+    catalog.publish_user_catalog(s3_mock, monitoring.S3_BUCKET)
+    s3_mock.put_object(Bucket=monitoring.S3_BUCKET, Key=catalog.OUTPUT_KEY_FEATURES, Body=b"unpublished")
+
+    current = monitoring._load_recent_batches(s3_mock)
+    assert current["track_id"].tolist() == [features.loc[2, "track_id"], features.loc[1, "track_id"]]
+    assert current["genre_pred_feat"].tolist() == ["jazz", "rock"]
+    assert current["genre_pred_CNN"].tolist() == ["rock", "jazz"]
+    assert current["genre_user"].tolist() == ["rock", "rock"]
+
+    manifest = json.loads(s3_mock.get_object(Bucket=monitoring.S3_BUCKET, Key=catalog.USER_CATALOG_LATEST_KEY)["Body"].read())
+    s3_mock.put_object(Bucket=monitoring.S3_BUCKET, Key=manifest["features"], Body=b"corrupted")
+    with pytest.raises(ValueError, match="Integrite"):
+        monitoring._load_recent_batches(s3_mock)
+
+
+def test_small_sample_does_not_report_success(monitoring, s3_mock, tmp_path):
     short = pd.DataFrame({column: [1.0] * 24 for column in monitoring.FEATURE_COLUMNS})
     assert monitoring._run_drift_check(s3_mock, short, str(tmp_path / "report.html")) == {
         "status": "skipped", "n_current": 24,

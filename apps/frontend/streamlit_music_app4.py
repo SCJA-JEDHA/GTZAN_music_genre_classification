@@ -1329,9 +1329,9 @@ def _ctrl_db():
     st.session_state['_genre_sel'] = genre_sel
     tracks = list_tracks(genre_sel) if genre_sel else []
     if genre_sel and not user_tracks.empty:
-        tracks += [
+        tracks = [
             Path(name).stem for name in user_tracks.loc[user_tracks["label"] == genre_sel, "filename"]
-        ]
+        ] + tracks
     track_sel = st.selectbox("Morceau", tracks, key="db_track", format_func=_database_track_label) if tracks else None
     st.session_state['_track_sel'] = track_sel
     s3_key = _database_audio_key(genre_sel, track_sel) if genre_sel and track_sel else None

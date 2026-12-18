@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import os
 import subprocess
@@ -8,47 +7,143 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from PIL import Image
+from sklearn.model_selection import train_test_split
+
+from training.shared_dataset import prepare_manifest, validate_manifest
+from training.svm import train_model_features as trainer
 
 
-path = Path(__file__).resolve().parent.parent / "training" / "svm" / "train_model_features.py"
-spec = importlib.util.spec_from_file_location("train_model_features_test", path)
-trainer = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(trainer)
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
 def datasets():
     rng = np.random.default_rng(42)
-    labels = ["rock"] * 20 + ["jazz"] * 20
     reference = pd.DataFrame({
-        "filename": [f"{i}.wav" for i in range(40)],
-        "length": [100] * 40,
-        "feature_a": rng.normal(size=40),
-        "feature_b": rng.normal(size=40),
-        "label": labels,
+        "filename": [f"{i}.wav" for i in range(40)], "length": [100] * 40,
+        "feature_a": rng.normal(size=40), "feature_b": rng.normal(size=40),
+        "label": ["rock"] * 20 + ["jazz"] * 20,
     })
     production = pd.DataFrame({
-        "track_id": [f"id-{i}" for i in range(20)],
-        "session_id": ["session-1"] * 20,
+        "track_id": [f"id-{i}" for i in range(20)], "session_id": ["session-1"] * 20,
         "dedup_status": ["clear"] * 19 + ["reviewed_distinct"],
-        "feature_a": rng.normal(size=20),
-        "feature_b": rng.normal(size=20),
+        "feature_a": rng.normal(size=20), "feature_b": rng.normal(size=20),
         "label": ["rock"] * 10 + ["jazz"] * 10,
-        "genre_pred_feat": ["unrelated metadata"] * 20,
     })
     return reference, production
 
 
-def test_training_combines_datasets_without_metadata(datasets):
+@pytest.fixture
+def prepared(datasets, tmp_path):
     reference, production = datasets
-    model, encoder, X_train, _, metrics = trainer.train(
-        reference, production, test_size=0.25, random_state=42,
+    Image.new("L", (256, 128), 120).save(tmp_path / "image.png")
+    gtzan_images = reference[["filename", "label"]].assign(harmo_path="image.png", percu_path="image.png")
+    production_images = production[["track_id", "session_id", "label", "dedup_status"]].assign(
+        harmo_key="image.png", percu_key="image.png",
     )
+    manifest = prepare_manifest(reference, production, gtzan_images, production_images,
+                                gtzan_base=str(tmp_path), production_base=str(tmp_path))
+    return manifest, gtzan_images, production_images
+
+
+def test_shared_partitions_and_svm_training(datasets, prepared):
+    reference, production = datasets
+    manifest, _, _ = prepared
+    labels = pd.concat([reference["label"], production["label"]], ignore_index=True)
+    train_val, test = train_test_split(np.arange(60), test_size=0.2, random_state=42, stratify=labels)
+    train, validation = train_test_split(train_val, test_size=0.2, random_state=42, stratify=labels.loc[train_val])
+    for split, expected in (("train", train), ("validation", validation), ("test", test)):
+        assert {row["combined_row"] for row in manifest["rows"] if row["split"] == split} == set(expected)
+    model, encoder, X_train, _, metrics = trainer.train(reference, production, manifest, random_state=42)
+    assert set(X_train.index) == set(train)
     assert list(X_train.columns) == ["feature_a", "feature_b"]
-    assert len(X_train) == 45
     assert set(encoder.classes_) == {"rock", "jazz"}
     assert len(model.predict(X_train.head())) == 5
-    assert metrics["test_rows_gtzan"] + metrics["test_rows_production"] == 15
+    assert metrics["test_rows_gtzan"] + metrics["test_rows_production"] == len(test)
+    assert "validation_accuracy_score" in metrics
+
+
+def test_missing_or_invalid_images_are_excluded_from_both(datasets, prepared, tmp_path):
+    reference, production = datasets
+    _, gt_images, prod_images = prepared
+    gt_images = gt_images.iloc[1:].copy()
+    prod_images.loc[0, "harmo_key"] = "missing.png"
+    (tmp_path / "invalid.png").write_bytes(b"not an image")
+    prod_images.loc[1, "percu_key"] = "invalid.png"
+    manifest = prepare_manifest(reference, production, gt_images, prod_images,
+                                gtzan_base=str(tmp_path), production_base=str(tmp_path))
+    excluded = [row for row in manifest["rows"] if row["split"] == "excluded"]
+    assert {row["combined_row"] for row in excluded} == {0, 40, 41}
+    assert all(row["exclusion_reason"] for row in excluded)
+    _, _, X_train, _, _ = trainer.train(reference, production, manifest, random_state=42)
+    assert not set(X_train.index).intersection({0, 40, 41})
+    validate_manifest(manifest, reference, production)
+
+
+def test_rejects_revisions_and_inconsistent_metadata(datasets, prepared, tmp_path):
+    reference, production = datasets
+    manifest, gt_images, prod_images = prepared
+    changed = production.copy()
+    changed.loc[0, "feature_a"] += 1
+    with pytest.raises(ValueError, match="modifiées"):
+        validate_manifest(manifest, reference, changed)
+    bad_images = prod_images.copy()
+    bad_images.loc[0, "label"] = "jazz"
+    with pytest.raises(ValueError, match="incohérentes"):
+        prepare_manifest(reference, production, gt_images, bad_images,
+                         gtzan_base=str(tmp_path), production_base=str(tmp_path))
+    Image.new("L", (256, 128), 121).save(tmp_path / "image.png")
+    with pytest.raises(ValueError, match="Image modifiée"):
+        validate_manifest(manifest, reference, production)
+
+
+def test_image_permission_error_is_not_treated_as_missing(datasets, prepared, tmp_path, monkeypatch):
+    from training import shared_dataset
+
+    reference, production = datasets
+    _, gt_images, prod_images = prepared
+
+    def denied(_):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(shared_dataset, "_read_bytes", denied)
+    with pytest.raises(PermissionError, match="access denied"):
+        prepare_manifest(reference, production, gt_images, prod_images,
+                         gtzan_base=str(tmp_path), production_base=str(tmp_path))
+
+
+def test_production_image_snapshot_is_checked_on_s3(datasets, prepared, tmp_path, s3_mock):
+    reference, production = datasets
+    _, gt_images, prod_images = prepared
+    s3_mock.put_object(Bucket="test-bucket", Key="image.png", Body=(tmp_path / "image.png").read_bytes())
+    manifest = prepare_manifest(reference, production, gt_images, prod_images,
+                                gtzan_base=str(tmp_path), production_base="s3://test-bucket")
+    assert manifest["rows"][40]["images"]["harmo"]["location"] == "s3://test-bucket/image.png"
+    validate_manifest(manifest, reference, production)
+    Image.new("L", (256, 128), 121).save(tmp_path / "changed.png")
+    s3_mock.put_object(Bucket="test-bucket", Key="image.png", Body=(tmp_path / "changed.png").read_bytes())
+    with pytest.raises(ValueError, match="Image modifiée"):
+        validate_manifest(manifest, reference, production)
+
+
+def test_prepare_cli_writes_manifest(datasets, prepared, tmp_path):
+    reference, production = datasets
+    _, gt_images, prod_images = prepared
+    for name, frame in (("gtzan", reference), ("production", production),
+                        ("gt-images", gt_images), ("prod-images", prod_images)):
+        frame.to_csv(tmp_path / f"{name}.csv", index=False)
+    result = subprocess.run(
+        [sys.executable, "-m", "training.prepare_shared_dataset", "--gtzan", str(tmp_path / "gtzan.csv"),
+         "--production", str(tmp_path / "production.csv"), "--gtzan-images", str(tmp_path / "gt-images.csv"),
+         "--production-images", str(tmp_path / "prod-images.csv"), "--gtzan-image-base", str(tmp_path),
+         "--production-image-base", str(tmp_path), "--output", str(tmp_path / "shared.json")],
+        env={**os.environ, "PYTHONPATH": str(ROOT)}, cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    manifest = json.loads((tmp_path / "shared.json").read_text(encoding="utf-8"))
+    validate_manifest(manifest, pd.read_csv(tmp_path / "gtzan.csv"), pd.read_csv(tmp_path / "production.csv"))
+    assert {row["split"] for row in manifest["rows"]} == {"train", "validation", "test"}
 
 
 @pytest.mark.parametrize(
@@ -67,44 +162,91 @@ def test_invalid_production_is_rejected(datasets, change, message):
         trainer.prepare_data(reference, change(production))
 
 
-def test_cli_registers_challenger_without_promoting(datasets, tmp_path):
+def test_cli_registers_challenger_without_promoting(datasets, prepared, tmp_path):
     from mlflow import MlflowClient
 
     reference, production = datasets
-    reference_path = tmp_path / "gtzan.csv"
-    production_path = tmp_path / "production.csv"
+    _, gt_images, prod_images = prepared
+    reference_path, production_path, manifest_path = (tmp_path / name for name in ("gtzan.csv", "production.csv", "shared.json"))
     reference.to_csv(reference_path, index=False)
     production.to_csv(production_path, index=False)
+    reference = pd.read_csv(reference_path)
+    production = pd.read_csv(production_path)
+    manifest = prepare_manifest(reference, production, gt_images, prod_images,
+                                gtzan_base=str(tmp_path), production_base=str(tmp_path))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     uri = f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
     result = subprocess.run(
-        [sys.executable, str(path), "--gtzan", str(reference_path), "--production", str(production_path)],
-        env={**os.environ, "MLFLOW_TRACKING_URI": uri},
+        [sys.executable, "-m", "training.svm.train_model_features", "--gtzan", str(reference_path),
+         "--production", str(production_path), "--shared-manifest", str(manifest_path)],
+        env={**os.environ, "MLFLOW_TRACKING_URI": uri, "PYTHONPATH": str(ROOT)},
         cwd=tmp_path, capture_output=True, text=True, timeout=300,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     client = MlflowClient(uri)
     challenger = client.get_model_version_by_alias(trainer.MODEL_NAME, "challenger")
-    assert client.get_run(challenger.run_id).data.params["production_rows"] == "20"
+    recorded = json.loads(Path(client.download_artifacts(challenger.run_id, "training_data_manifest.json")).read_text(encoding="utf-8"))
+    assert recorded["run_id"] == challenger.run_id
+    assert recorded["rows"] == manifest["rows"]
     assert "production_classifier" not in client.get_registered_model(trainer.MODEL_NAME).aliases
+
+
+def test_cnn_uses_identical_manifest_and_records_run(datasets, prepared, tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    import mlflow
+    from training.cnn import train_cnn
+
+    reference, production = datasets
+    _, gt_images, prod_images = prepared
+    ref_path, prod_path, shared_path = (tmp_path / name for name in ("gtzan.csv", "production.csv", "shared.json"))
+    reference.to_csv(ref_path, index=False)
+    production.to_csv(prod_path, index=False)
+    manifest = prepare_manifest(pd.read_csv(ref_path), pd.read_csv(prod_path), gt_images, prod_images,
+                                gtzan_base=str(tmp_path), production_base=str(tmp_path))
+    shared_path.write_text(json.dumps(manifest), encoding="utf-8")
+    uri = f"sqlite:///{(tmp_path / 'cnn.db').as_posix()}"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
+    monkeypatch.setattr(train_cnn, "CNN", lambda n: torch.nn.Sequential(
+        torch.nn.AdaptiveAvgPool2d((1, 1)), torch.nn.Flatten(), torch.nn.Linear(2, n),
+    ))
+    monkeypatch.setattr(sys, "argv", ["train_cnn", "--gtzan", str(ref_path), "--production", str(prod_path),
+                                     "--shared-manifest", str(shared_path), "--epochs", "1", "--batch-size", "32"])
+    train_cnn.main()
+    client = mlflow.MlflowClient(uri)
+    challenger = client.get_model_version_by_alias(train_cnn.MODEL_NAME, "challenger")
+    recorded = json.loads(Path(client.download_artifacts(challenger.run_id, "training_data_manifest.json")).read_text(encoding="utf-8"))
+    assert recorded["run_id"] == challenger.run_id
+    assert recorded["rows"] == manifest["rows"]
+    assert {"test_accuracy", "validation_accuracy"} <= set(client.get_run(challenger.run_id).data.metrics)
+    assert "production_cnn" not in client.get_registered_model(train_cnn.MODEL_NAME).aliases
+    loaded = mlflow.pytorch.load_model(f"models:/{train_cnn.MODEL_NAME}/{challenger.version}", map_location="cpu")
+    loaded.eval()
+    with torch.no_grad():
+        assert loaded(torch.zeros(1, 2, 128, 256)).shape == (1, 2)
+
+
+def test_cnn_architecture_accepts_api_input():
+    torch = pytest.importorskip("torch")
+    from training.cnn.train_cnn import CNN
+
+    model = CNN(10).eval()
+    with torch.no_grad():
+        assert model(torch.zeros(1, 2, 128, 256)).shape == (1, 10)
 
 
 def test_loads_published_production_catalog_from_manifest(datasets, s3_mock):
     _, production = datasets
     key = "MUSIC_PROD/features/catalogs/snapshot.csv"
     s3_mock.put_object(Bucket="test-bucket", Key=key, Body=production.to_csv(index=False))
-    s3_mock.put_object(
-        Bucket="test-bucket", Key="MUSIC_PROD/latest.json",
-        Body=json.dumps({"features": key}),
-    )
+    s3_mock.put_object(Bucket="test-bucket", Key="MUSIC_PROD/latest.json", Body=json.dumps({"features": key}))
     result, manifest = trainer._production_from_manifest("s3://test-bucket/MUSIC_PROD/latest.json")
     pd.testing.assert_frame_equal(result, production)
     assert manifest["features"] == key
 
 
 def test_manifest_rejects_unexpected_catalog_key(s3_mock):
-    s3_mock.put_object(
-        Bucket="test-bucket", Key="MUSIC_PROD/latest.json",
-        Body=json.dumps({"features": "MUSIC_USER/features/unsafe.csv"}),
-    )
+    s3_mock.put_object(Bucket="test-bucket", Key="MUSIC_PROD/latest.json",
+                       Body=json.dumps({"features": "MUSIC_USER/features/unsafe.csv"}))
     with pytest.raises(ValueError, match="Clé de catalogue"):
         trainer._production_from_manifest("s3://test-bucket/MUSIC_PROD/latest.json")

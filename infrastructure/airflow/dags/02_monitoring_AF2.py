@@ -5,11 +5,10 @@ from datetime import datetime, timezone
 
 import boto3
 import pandas as pd
-from botocore.exceptions import ClientError
 from airflow import DAG
 from airflow.operators.empty import EmptyOperator
 from airflow.operators.python import PythonOperator, BranchPythonOperator
-from musicai_catalog import FEATURE_COLUMNS, MUSIC_DATABASE_PREFIX, OUTPUT_KEY_FEATURES, OUTPUT_KEY_SPECTRO
+from musicai_catalog import FEATURE_COLUMNS, MUSIC_DATABASE_PREFIX, collect_user_catalog_features
 
 
 S3_BUCKET = os.getenv("AWS_BUCKET")
@@ -24,15 +23,22 @@ DATA_DRIFT_THRESHOLD = 0.50
 MODEL_AGREEMENT_THRESHOLD = 0.80
 
 def _load_recent_batches(s3):
-    """Lit la fenêtre produite par l'ETL, sans filtrer les prédictions historiques."""
-    try:
-        obj = s3.get_object(Bucket=S3_BUCKET, Key=OUTPUT_KEY_FEATURES)
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] not in ("404", "NoSuchKey"):
-            raise
-        print("Catalogue utilisateur absent : monitoring non évalué")
-        return pd.DataFrame()
-    return pd.read_csv(io.BytesIO(obj["Body"].read())).tail(N_LAST_ROWS)
+    """Lit les dernières versions du catalogue publié, y compris les reprises."""
+    features = collect_user_catalog_features(s3, S3_BUCKET)
+    if features.empty:
+        print("Aucun morceau utilisateur publié : monitoring non évalué")
+        return features
+    if "date" not in features:
+        raise ValueError("Catalogue utilisateur publié : colonne date ETL manquante")
+    dates = pd.to_datetime(features["date"], format="mixed", utc=True, errors="coerce")
+    if dates.isna().any():
+        raise ValueError("Catalogue utilisateur publié : date ETL invalide ou manquante")
+    return (
+        features.assign(date=dates)
+        .sort_values(["date", "track_id"], kind="mergesort")
+        .tail(N_LAST_ROWS)
+        .reset_index(drop=True)
+    )
 
 
 def _run_drift_check(s3, current, report_path):
@@ -40,7 +46,7 @@ def _run_drift_check(s3, current, report_path):
         return {"status": "skipped", "n_current": 0}
     missing = [column for column in FEATURE_COLUMNS if column not in current.columns]
     if missing:
-        raise ValueError(f"Colonnes GTZAN manquantes dans {OUTPUT_KEY_FEATURES} : {missing}")
+        raise ValueError(f"Colonnes GTZAN manquantes dans le catalogue publié : {missing}")
     current_df = current[FEATURE_COLUMNS].apply(pd.to_numeric, errors="coerce").dropna()
     if len(current_df) < MIN_CURRENT_ROWS:
         return {"status": "skipped", "n_current": len(current_df)}
