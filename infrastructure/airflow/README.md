@@ -46,6 +46,69 @@ temporaires isolés. Elle n'exécute pas les DAGs métier et ne déploie pas de
 Space. Elle remplace l'ancien brouillon
 `09_airflow.yml.md`, qui n'était pas un workflow exécutable.
 
+### Migration d'Airflow de machine 1 vers machine 2
+
+Il s'agit d'une **migration ponctuelle**, pas d'une synchronisation ni d'un
+basculement automatique. Une seule installation doit exécuter les DAGs métier
+à la fois.
+
+```text
+Machine 1                      Sauvegarde                 Machine 2
+PostgreSQL 16          ->      export de la base   ->    PostgreSQL 16
+Logs Airflow           ->      copie sécurisée      ->    logs Airflow
+Code et configuration  ->      transfert séparé    ->    mêmes versions
+```
+
+La base de métadonnées conserve notamment les exécutions et états des tâches,
+les XCom, les utilisateurs, les connexions et les variables Airflow. Les
+logs locaux sont à copier séparément. Les données et catalogues déjà dans S3,
+ainsi que les entraînements et modèles du serveur MLflow distant, ne sont pas
+à recopier si la nouvelle installation utilise les mêmes services.
+
+1. **Préparer et tester.** Prévoir une interruption, relever la version
+   d'Airflow, l'image Docker, le commit et les configurations nécessaires.
+   Préparer un bucket S3 privé dédié aux sauvegardes, avec blocage des accès
+   publics, chiffrement, versionnement et droits limités. Avant la migration
+   réelle, tester la sauvegarde et la restauration dans un environnement isolé,
+   sans exécuter de DAG métier ni écrire sur les services de production.
+2. **Arrêter proprement machine 1.** Mettre les DAGs en pause, laisser terminer
+   les tâches en cours ou en attente et vérifier les exécutions non terminées.
+   Arrêter les composants Airflow en laissant PostgreSQL disponible. Redis et
+   sa file de tâches ne sont pas transférés : une tâche en cours ne reprend pas
+   automatiquement sur machine 2. Ne pas supprimer le volume PostgreSQL.
+3. **Sauvegarder et transférer.** Exporter la base PostgreSQL 16 avec
+   `pg_dump`, sauvegarder les logs et vérifier l'intégrité des fichiers avant
+   et après transfert vers le stockage sécurisé. Ces données peuvent être
+   sensibles : ne pas les commiter dans Git. Conserver et transférer
+   **séparément** la clé Fernet d'origine et les secrets nécessaires, par un
+   canal sécurisé. La clé Fernet est indispensable pour déchiffrer les
+   connexions et variables chiffrées ; ne pas la régénérer pour ce déplacement.
+4. **Préparer machine 2.** Installer Docker, récupérer le même code et la
+   même version d'Airflow, puis configurer PostgreSQL 16 et les accès requis.
+   Reprendre la clé Fernet d'origine et adapter les chemins locaux, les
+   certificats et les paramètres réseau si nécessaire. Les composants Airflow
+   doivent partager la même clé secrète du webserver.
+5. **Restaurer et vérifier.** Démarrer uniquement PostgreSQL avec une base
+   cible vide ; restaurer l'export **avant l'initialisation habituelle
+   d'Airflow**, puis copier les logs. Vérifier les versions, l'intégrité,
+   l'historique, les logs, les connexions et les accès S3/MLflow. Garder les
+   DAGs en pause pendant ces contrôles et empêcher toute écriture métier
+   involontaire. La sauvegarde reste à conserver tant que la restauration
+   n'est pas validée.
+6. **Basculer.** Garder machine 1 arrêtée, puis reprendre les DAGs
+   progressivement sur machine 2. Examiner les exécutions manquées avant
+   relance : elles pourraient produire des doublons. Ne pas redémarrer
+   simplement machine 1 en cas de retour arrière si machine 2 a déjà exécuté
+   des tâches : les états et données produits depuis la bascule doivent
+   d'abord être examinés et réconciliés.
+
+Le script [local_state.py](local_state.py) est un **brouillon non validé pour
+des données réelles**. Il prévoit un export PostgreSQL, une copie des logs et
+un manifeste d'intégrité, puis une restauration dans une cible vide avec la
+même version d'Airflow, PostgreSQL 16 et la même clé Fernet. Il ne transfère
+ni le code, ni les secrets, ni la clé, ni les données S3 ou MLflow. Ne pas
+l'utiliser pour la migration réelle avant un test isolé concluant.
+
 ### Configuration locale obligatoire
 
 Le fichier [airflow.env.example](airflow.env.example) décrit les variables à
