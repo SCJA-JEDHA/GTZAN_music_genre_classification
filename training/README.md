@@ -1,8 +1,8 @@
 # Entraînement des modèles
 
-- `svm/` contient le script SVM courant, sa promotion et ses dépendances.
-  Le workflow GitHub Actions utilise ce dossier. L'entraînement réel reste
-  déclenché manuellement ; son comportement et ses paramètres sont inchangés.
+- `svm/` contient les scripts SVM, leur promotion et leurs dépendances.
+  Le workflow `train_model.yml` conserve le déclenchement manuel du modèle
+  GTZAN seul ; le workflow SVM mixte est décrit ci-dessous.
 - `svm/train_model_features.py` est un point d'entrée séparé pour entraîner
   un challenger sur GTZAN et un catalogue production. `cnn/train_cnn.py`
   entraîne un challenger CNN sur les mêmes morceaux et partitions. Les deux
@@ -69,9 +69,28 @@
   pas que des images associées à tort dans un catalogue correspondent
   acoustiquement au morceau : les catalogues doivent être fiables.
 
+  Le workflow `.github/workflows/retrain_svm.yml` lance le SVM mixte après
+  un push modifiant `svm/train_model_features.py` sur `main`, `dev` ou
+  `record_music_prod`. Il nécessite la variable GitHub `AWS_BUCKET`, les
+  secrets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` et
+  `MLFLOW_TRACKING_URI`, et éventuellement la variable `AWS_DEFAULT_REGION`
+  (par défaut `eu-west-3`). Le bucket doit contenir le CSV et les images
+  GTZAN sous `music-database/gtzan-dataset-music-genre-classification/Data/`,
+  ainsi que `MUSIC_PROD/latest.json` et les catalogues référencés. Si le
+  manifeste manque, le workflow échoue : il ne remplace pas le catalogue de
+  production par `MUSIC_USER`.
+
+  Il fige les clés des catalogues du dernier instantané, prépare les
+  partitions et conserve le manifeste de production et les partitions comme
+  artefacts GitHub. Examiner les exclusions dans ces partitions. Le modèle
+  est enregistré comme challenger, sans promotion automatique. Les jobs SVM
+  mixtes sont sérialisés ; GitHub peut remplacer une exécution en attente
+  par une plus récente. Le CNN n'est pas lancé automatiquement : si les
+  données ont changé, son dernier modèle peut utiliser un autre instantané et
+  ses métriques ne sont alors pas directement comparables.
+
   L'URI GTZAN, l'URI du catalogue et, si fourni, le manifeste de production
-  sont journalisés dans MLflow. Les workflows existants n'utilisent pas ces
-  scripts mixtes. L'ETL
+  sont journalisés dans MLflow. L'ETL
   reste expérimental et désactivé ; ne pas attribuer manuellement `clear` à un
   morceau non vérifié. Une erreur de détection ou de revue peut introduire des
   doublons et fausser l'évaluation train/test.
