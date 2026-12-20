@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import logging
 import os
 import tempfile
 import uuid
@@ -15,6 +16,9 @@ from botocore.exceptions import ClientError
 
 SOURCE_PREFIX = "MUSIC_USER/committed/"
 GTZAN_PREFIX = "music-database/gtzan-dataset-music-genre-classification/Data/genres_original/"
+GTZAN_EXCLUDED_ETAGS = {
+    f'{GTZAN_PREFIX}jazz/jazz.00054.wav': '"320218e302b1807c70cb7f6d660409f4"',
+}
 PRODUCTION_PREFIX = "MUSIC_PROD/"
 STATE_PREFIX = PRODUCTION_PREFIX + "state/"
 DECISION_PREFIX = PRODUCTION_PREFIX + "review/"
@@ -69,11 +73,18 @@ def _source_records(s3, bucket):
 
 
 def _references(s3, bucket, records):
-    references = [
-        {"key": obj["Key"], "etag": obj["ETag"], "kind": "gtzan"}
-        for obj in _objects(s3, bucket, GTZAN_PREFIX)
-        if Path(obj["Key"]).suffix.lower() in AUDIO_EXTENSIONS
-    ]
+    references = []
+    for obj in _objects(s3, bucket, GTZAN_PREFIX):
+        key = obj["Key"]
+        if Path(key).suffix.lower() not in AUDIO_EXTENSIONS:
+            continue
+        if GTZAN_EXCLUDED_ETAGS.get(key) == obj["ETag"]:
+            logging.getLogger(__name__).warning(
+                "Référence GTZAN exclue car illisible : %s (ETag %s) ; risque de doublons non détectés",
+                key, obj["ETag"],
+            )
+            continue
+        references.append({"key": key, "etag": obj["ETag"], "kind": "gtzan"})
     if not references:
         raise ValueError(f"Aucun audio GTZAN trouvé sous {GTZAN_PREFIX}")
     references.extend({
@@ -101,13 +112,28 @@ def _cached_fingerprint(s3, bucket, reference, directory, path=None):
     if cached is not None:
         if cached["version"] != version or cached["key"] != reference["key"] or cached["etag"] != reference["etag"]:
             raise ValueError(f"Empreinte incohérente : {cache_key}")
+        if cached.get("diagnostics"):
+            logging.getLogger(__name__).warning(
+                "Empreinte avec erreurs de décodage pour %s : %s ; risque de doublons non détectés",
+                reference["key"], cached["diagnostics"],
+            )
         return np.asarray(cached["fingerprint"], dtype=np.uint32)
     source = path or _download(s3, bucket, reference["key"], directory, "fingerprint-source")
-    fingerprint = fingerprint_file(source)
+    diagnostics = []
+    try:
+        fingerprint = fingerprint_file(source, diagnostics=diagnostics)
+    except (RuntimeError, ValueError):
+        logging.getLogger(__name__).error("Échec du calcul d'empreinte pour la clé S3 %s", reference["key"])
+        raise
     _write_json(s3, bucket, cache_key, {
         "version": version, "key": reference["key"],
-        "etag": reference["etag"], "fingerprint": fingerprint.tolist(),
+        "etag": reference["etag"], "fingerprint": fingerprint.tolist(), "diagnostics": diagnostics,
     })
+    if diagnostics:
+        logging.getLogger(__name__).warning(
+            "Empreinte avec erreurs de décodage pour %s : %s ; risque de doublons non détectés",
+            reference["key"], diagnostics,
+        )
     return fingerprint
 
 

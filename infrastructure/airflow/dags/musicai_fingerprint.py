@@ -1,7 +1,10 @@
 """Recherche locale de passages audio communs, sans service externe."""
 
 import json
+import logging
+import math
 import os
+import re
 import subprocess
 from functools import lru_cache
 
@@ -28,15 +31,81 @@ def fingerprint_version(executable):
     return f"chromaprint-algorithm-2: {version}"
 
 
-def fingerprint_file(path):
+def fingerprint_file(path, *, diagnostics=None):
     executable = os.getenv("FPCALC_PATH", "fpcalc")
     result = subprocess.run(
         [executable, "-json", "-raw", "-algorithm", "2", "-length", "0", str(path)],
-        capture_output=True, text=True, timeout=1800, check=True,
+        capture_output=True, text=True, timeout=1800,
     )
-    fingerprint = json.loads(result.stdout)["fingerprint"]
+    eof_error = (
+        result.returncode == 3
+        and result.stderr.strip() == "ERROR: Error decoding audio frame (End of file)"
+    )
+    if result.returncode and not eof_error:
+        raise RuntimeError(f"fpcalc a échoué pour {path} (code {result.returncode}) : {result.stderr.strip()}")
+    output = json.loads(result.stdout)
+    fingerprint = output["fingerprint"]
     if not fingerprint:
         raise ValueError(f"Empreinte audio vide : {path}")
+    if eof_error:
+        duration = output.get("duration")
+        # Chromaprint has an analysis delay; duration is also rounded by fpcalc.
+        if (
+            not isinstance(duration, (int, float))
+            or isinstance(duration, bool)
+            or not math.isfinite(duration)
+            or duration <= 0
+            or not max(0, duration - 5) <= len(fingerprint) * FINGERPRINT_HOP <= duration + 1
+        ):
+            raise ValueError(f"Durée ou empreinte incomplète après erreur fpcalc : {path}")
+        decoded = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path),
+             "-vn", "-sn", "-dn", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=1800,
+        )
+        if decoded.returncode or decoded.stderr.strip():
+            header_error = re.fullmatch(
+                r"\[mp3(?:float)? @ 0x[0-9a-fA-F]+\] Header missing",
+                decoded.stderr.strip(),
+            )
+            if not header_error:
+                raise RuntimeError(
+                    f"Vérification audio FFmpeg échouée pour {path} "
+                    f"(code {decoded.returncode}) : {decoded.stderr.strip()}"
+                )
+            recovered = subprocess.run(
+                ["ffmpeg", "-nostdin", "-v", "error", "-i", str(path),
+                 "-vn", "-sn", "-dn", "-f", "null", "-"],
+                capture_output=True, text=True, timeout=1800,
+            )
+            lines = recovered.stderr.strip().splitlines()
+            known_error = (
+                len(lines) >= 2
+                and len(lines) % 2 == 0
+                and all(
+                    re.fullmatch(r"\[mp3(?:float)? @ 0x[0-9a-fA-F]+\] Header missing", lines[i])
+                    and re.fullmatch(
+                        r"Error while decoding stream #\d+:\d+: Invalid data found when processing input",
+                        lines[i + 1],
+                    )
+                    for i in range(0, len(lines), 2)
+                )
+            )
+            if recovered.returncode or not known_error:
+                raise RuntimeError(
+                    f"Décodage audio tolérant échoué pour {path} "
+                    f"(code {recovered.returncode}) : {recovered.stderr.strip()}"
+                )
+            if diagnostics is not None:
+                diagnostics.append("mp3_header_missing")
+            logging.getLogger(__name__).warning(
+                "MP3 décodé avec erreurs pour %s : des trames peuvent manquer et des doublons ne pas être détectés",
+                path,
+            )
+        else:
+            logging.getLogger(__name__).warning(
+                "fpcalc a signalé une fin de fichier pour %s ; décodage FFmpeg et durée vérifiés", path,
+            )
     return np.asarray(fingerprint, dtype=np.uint32)
 
 

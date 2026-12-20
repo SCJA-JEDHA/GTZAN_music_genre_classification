@@ -98,6 +98,24 @@ def test_missing_gtzan_fails_without_publishing(prod_etl, s3_mock):
     assert prod_etl._read_json(s3_mock, "test-bucket", prod_etl.LATEST_KEY) is None
 
 
+def test_excludes_only_known_gtzan_version_and_reincludes_replacement(prod_etl, s3_mock, monkeypatch, caplog):
+    bucket = "test-bucket"
+    key = f"{prod_etl.GTZAN_PREFIX}jazz/jazz.00054.wav"
+    other = f"{prod_etl.GTZAN_PREFIX}jazz/other.wav"
+    s3_mock.put_object(Bucket=bucket, Key=key, Body=b"broken")
+    etag = s3_mock.head_object(Bucket=bucket, Key=key)["ETag"]
+    monkeypatch.setattr(prod_etl, "GTZAN_EXCLUDED_ETAGS", {key: etag})
+    with pytest.raises(ValueError, match="Aucun audio GTZAN"):
+        prod_etl._references(s3_mock, bucket, [])
+    assert key in caplog.text
+    assert "doublons non détectés" in caplog.text
+
+    s3_mock.put_object(Bucket=bucket, Key=other, Body=b"other")
+    assert [ref["key"] for ref in prod_etl._references(s3_mock, bucket, [])] == [other]
+    s3_mock.put_object(Bucket=bucket, Key=key, Body=b"replacement")
+    assert {ref["key"] for ref in prod_etl._references(s3_mock, bucket, [])} == {key, other}
+
+
 def test_real_fingerprint_quarantines_common_passage(prod_etl, s3_mock):
     if not shutil.which(os.getenv("FPCALC_PATH", "fpcalc")):
         pytest.skip("fpcalc non installé")
@@ -182,7 +200,10 @@ def test_failed_catalog_write_keeps_previous_manifest(prod_etl, s3_mock, monkeyp
 def test_fingerprint_cache_is_invalidated_by_tool_version(prod_etl, s3_mock, monkeypatch, tmp_path):
     fingerprint = importlib.import_module("musicai_fingerprint")
     calls = []
-    monkeypatch.setattr(fingerprint, "fingerprint_file", lambda path: calls.append(path) or np.array([1], dtype=np.uint32))
+    monkeypatch.setattr(
+        fingerprint, "fingerprint_file",
+        lambda path, *, diagnostics: calls.append(path) or np.array([1], dtype=np.uint32),
+    )
     monkeypatch.setattr(fingerprint, "fingerprint_version", lambda executable: "v1")
     ref = {"key": "track.wav", "etag": "etag"}
     for _ in range(2):
@@ -191,3 +212,36 @@ def test_fingerprint_cache_is_invalidated_by_tool_version(prod_etl, s3_mock, mon
     monkeypatch.setattr(fingerprint, "fingerprint_version", lambda executable: "v2")
     prod_etl._cached_fingerprint(s3_mock, "test-bucket", ref, tmp_path, tmp_path / "track.wav")
     assert len(calls) == 2
+
+
+def test_fingerprint_failure_logs_s3_key_and_preserves_error(prod_etl, s3_mock, monkeypatch, tmp_path, caplog):
+    fingerprint = importlib.import_module("musicai_fingerprint")
+    monkeypatch.setattr(fingerprint, "fingerprint_version", lambda executable: "v1")
+
+    def fail(path, *, diagnostics):
+        raise RuntimeError("invalid audio")
+
+    monkeypatch.setattr(fingerprint, "fingerprint_file", fail)
+    ref = {"key": "gtzan/jazz.00054.wav", "etag": "etag"}
+    with pytest.raises(RuntimeError, match="invalid audio"):
+        prod_etl._cached_fingerprint(s3_mock, "test-bucket", ref, tmp_path, tmp_path / "source.wav")
+    assert ref["key"] in caplog.text
+    assert list(prod_etl._objects(s3_mock, "test-bucket", prod_etl.FINGERPRINT_PREFIX)) == []
+
+
+def test_cached_fingerprint_preserves_decode_warning(prod_etl, s3_mock, monkeypatch, tmp_path, caplog):
+    fingerprint = importlib.import_module("musicai_fingerprint")
+    monkeypatch.setattr(fingerprint, "fingerprint_version", lambda executable: "v1")
+
+    def decode(path, *, diagnostics):
+        diagnostics.append("mp3_header_missing")
+        return np.array([1], dtype=np.uint32)
+
+    monkeypatch.setattr(fingerprint, "fingerprint_file", decode)
+    ref = {"key": "track.mp3", "etag": "etag"}
+    prod_etl._cached_fingerprint(s3_mock, "test-bucket", ref, tmp_path, tmp_path / "track.mp3")
+    caplog.clear()
+    prod_etl._cached_fingerprint(s3_mock, "test-bucket", ref, tmp_path, tmp_path / "track.mp3")
+    assert "track.mp3" in caplog.text
+    assert "mp3_header_missing" in caplog.text
+    assert "doublons non détectés" in caplog.text

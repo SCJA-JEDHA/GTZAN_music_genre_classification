@@ -71,7 +71,10 @@
 
   Le workflow `.github/workflows/retrain_svm.yml` lance le SVM mixte après
   un push modifiant `svm/train_model_features.py` sur `main`, `dev` ou
-  `record_music_prod`. Il nécessite la variable GitHub `AWS_BUCKET`, les
+  `record_music_prod`. Il peut aussi être lancé manuellement depuis l'onglet
+  Actions, avec « Run workflow » et la branche souhaitée. Pour que GitHub
+  propose ce lancement, le workflow doit aussi être présent sur la branche
+  par défaut. Il nécessite la variable GitHub `AWS_BUCKET`, les
   secrets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` et
   `MLFLOW_TRACKING_URI`, et éventuellement la variable `AWS_DEFAULT_REGION`
   (par défaut `eu-west-3`). Le bucket doit contenir le CSV et les images
@@ -83,7 +86,8 @@
   Il fige les clés des catalogues du dernier instantané, prépare les
   partitions et conserve le manifeste de production et les partitions comme
   artefacts GitHub. Examiner les exclusions dans ces partitions. Le modèle
-  est enregistré comme challenger, sans promotion automatique. Les jobs SVM
+  est enregistré comme challenger, ce qui déplace l'alias MLflow `challenger`,
+  sans promotion automatique en production. Les jobs SVM
   mixtes sont sérialisés ; GitHub peut remplacer une exécution en attente
   par une plus récente. Le CNN n'est pas lancé automatiquement : si les
   données ont changé, son dernier modèle peut utiliser un autre instantané et

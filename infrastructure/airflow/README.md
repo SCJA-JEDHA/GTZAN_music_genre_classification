@@ -324,6 +324,22 @@ référentiel avant activation. La première indexation peut télécharger et
 analyser tout GTZAN et prendre du temps ; ses empreintes sont mises en cache
 sous `MUSIC_PROD/fingerprints/`.
 
+La version illisible de `jazz/jazz.00054.wav` (ETag
+`"320218e302b1807c70cb7f6d660409f4"`) est exclue des références GTZAN avec
+un avertissement : un doublon de ce morceau peut ne pas être détecté. Une
+version remplacée avec un autre ETag sera à nouveau analysée, mais les morceaux
+déjà validés ne seront pas automatiquement réévalués.
+
+Avec `fpcalc` 1.5.1, une fin de fichier peut produire une empreinte et un
+code d'erreur 3. Dans ce cas précis, le traitement vérifie la durée de
+l'empreinte et décode l'audio entier avec FFmpeg. Pour l'erreur MP3
+`Header missing`, il autorise un décodage tolérant si FFmpeg termine et ne
+signale aucune autre erreur. Des trames peuvent manquer : des doublons
+peuvent ne pas être détectés. Un avertissement est émis et conservé avec
+l'empreinte en cache pour être rappelé lors de sa réutilisation. Les autres
+erreurs et les fichiers incomplets ou illisibles détectés restent bloquants.
+Ces vérifications ne garantissent pas la détection de toute corruption.
+
 Un passage estimé à partir de 14,5 secondes est signalé, afin de tenir compte
 de la marge de mesure autour de 15 secondes. La méthode est expérimentale :
 elle ne garantit pas la détection de tous les doublons ou réencodages et peut

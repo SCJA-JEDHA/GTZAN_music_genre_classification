@@ -1,6 +1,7 @@
 name: Réentraînement SVM mixte
 
 on:
+  workflow_dispatch:
   push:
     branches: [main, dev, record_music_prod]
     paths:
