@@ -4,11 +4,11 @@ Music Genre Classification project for Jedha Fullstack Datascience and AI Lead b
 
 Classification de genre de musiques a partir du classique dataset Kaggle [GTZAN](https://www.kaggle.com/datasets/andradaolteanu/gtzan-dataset-music-genre-classification/data)
 
-plus d'infos sur 
+plus d'infos sur
 
 Repository : [github.com/SCJA-JEDHA/GTZAN_music_genre_classification](https://github.com/SCJA-JEDHA/GTZAN_music_genre_classification)
 
-Have a look at our [Presentation synthesis](https://docs.google.com/presentation/d/1JOfA4HtSO4YcOCctPYvse7PtuaDClwDIyIbTqIlRkzM/edit?slide=id.g3f55c61b1be_0_1#slide=id.g3f55c61b1be_0_1) 
+Have a look at our [Presentation synthesis](https://docs.google.com/presentation/d/1JOfA4HtSO4YcOCctPYvse7PtuaDClwDIyIbTqIlRkzM/edit?slide=id.g3f55c61b1be_0_1#slide=id.g3f55c61b1be_0_1)
 
 L'organisation des scripts d'entraînement et des versions initiales est décrite
 dans [training/README.md](training/README.md).
@@ -104,14 +104,100 @@ docs/					 Documentation, images
 
 Les workflows GitHub Actions valident les composants ; la publication du
 frontend, de l'API SVM et de MLflow sur Hugging Face est manuelle. Le workflow
-SVM existant entraîne sur GTZAN seul et peut promouvoir un modèle si l'option
-est choisie ; les entraînements mixtes et le déploiement CNN ne sont pas
-automatisés par ces workflows. Voir le [guide des workflows](.github/workflows/readme_github_actions.md).
+`train_model.yml` entraîne le SVM sur GTZAN seul et peut promouvoir un modèle si
+l'option est choisie ; les entraînements mixtes passent par `retrain_svm_at_update`
+et `retrain_cnn_at_update`, la comparaison et la promotion validée par
+`validate_challengers`. Le déploiement de l'API CNN n'est pas automatisé. Voir le [guide des workflows](.github/workflows/readme_github_actions.md).
+
+# Déploiement de la solution complete
+
+Aucun déploiement n'est automatique : chaque composant se lance ou se publie à
+la main. Détail des workflows : [guide GitHub Actions](.github/workflows/readme_github_actions.md).
+
+| Composant                               | Où il tourne                                | Déploiement                                            | Documentation                                                                |
+| --------------------------------------- | -------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| MLflow (suivi et registre)              | Space Hugging Face (Docker, port 7860)       | Workflow `mlflow_server.yml`, `confirm_deploy`      | [infrastructure/mlflow](infrastructure/mlflow/README.md)                      |
+| API SVM                                 | Space Hugging Face (Docker, port 7860)       | Workflow `api_model_predict.yml`, `confirm_deploy`  | [apps/api_predict_features](apps/api_predict_features/README.md)              |
+| API CNN                                 | Docker (`apps/api_predict_cnn`, port 8000) | Manuel : pas de workflow                                | [API_music_predict_image.py](apps/api_predict_cnn/API_music_predict_image.py) |
+| Frontend Streamlit                      | Space Hugging Face                           | Workflow `frontend_streamlit.yml`, `confirm_deploy` | [apps/frontend](apps/frontend/README.md)                                      |
+| Airflow (ETL, monitoring, rapport)      | Docker Compose local                         | `docker compose up --no-build -d`                     | [infrastructure/airflow](infrastructure/airflow/README.md)                    |
+| Réentraînement, validation, promotion | GitHub Actions                               | Lancement manuel                                        | [guide GitHub Actions](.github/workflows/readme_github_actions.md)            |
+
+## Ordre de mise en place
+
+1. **S3** : un bucket (`AWS_BUCKET`, région `eu-west-3` par défaut) avec les
+   préfixes `music-database/` (GTZAN), `MUSIC_USER/` (morceaux utilisateur) et
+   `MUSIC_PROD/` (catalogue d'entraînement, partitions, états).
+2. **MLflow** : publier le Space, y renseigner `BACKEND_STORE_URI` et
+   `ARTIFACT_ROOT`. Les autres composants s'y connectent par
+   `MLFLOW_TRACKING_URI` ou `MLFLOW_URI`.
+3. **Modèles** : enregistrer un modèle avec l'alias `production_classifier`
+   (SVM) et un avec `production_cnn` (CNN). Les API les chargent par alias.
+4. **APIs de prédiction** : publier l'API SVM (secrets `MLFLOW_TRACKING_URI`,
+   `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`) puis démarrer l'API CNN.
+5. **Frontend** : publier le Space avec `API_URL` (SVM), `API_MODEL_CNN_URL`,
+   `API_CALCUL_URL`, `AWS_BUCKET` et `MLFLOW_URI`.
+6. **Airflow** : voir ci-dessous.
+7. **GitHub** : voir « Configuration GitHub ».
+
+## Airflow en local
+
+Depuis `infrastructure/airflow`. Le `.env` local (ignoré par Git) doit contenir
+les clés AWS, `AWS_BUCKET`, `MLFLOW_URI`, `POSTGRES_PASSWORD`, les deux URI de
+base, la clé Fernet et `AIRFLOW__WEBSERVER__SECRET_KEY` : Compose refuse
+une valeur absente (modèle : `airflow.env.example`).
+
+```powershell
+cd infrastructure\airflow
+docker compose up --no-build -d          # démarrer
+docker compose ps                        # état des 7 conteneurs
+curl.exe http://127.0.0.1:8080/health    # santé du webserver
+docker compose exec airflow-scheduler airflow dags list-import-errors
+docker compose down                      # arrêter (jamais « down -v » : supprime la base)
+```
+
+Interface : http://127.0.0.1:8080 (aucun compte par défaut ; création avec
+`docker compose run --rm airflow-cli users create ...`). Si l'image est absente
+ou si `requirements.txt` change : `docker build -t musicai-airflow:2.10.4 infrastructure\airflow`
+depuis la racine. Ngrok (profil `tunnel`) n'est pas démarré par défaut.
+
+DAGs : `01b_etl_csv_musicAI2` (ETL du catalogue ; la tâche `process_production`
+est désactivée sauf `MUSICAI_PRODUCTION_ETL_ENABLED=true`),
+`02_monitoring_drift_musicAI_cyril` (dérive, toutes les 5 minutes) et
+`03_retraining_dataset_report_musicAI` (déclenchement manuel : nombre de
+morceaux de production nouveaux et candidats au réentraînement). Les DAGs sont
+créés en pause : les activer dans l'interface.
+
+## Configuration GitHub
+
+- **Secrets** : `HF_TOKEN`, `HF_USERNAME`, `HF_STREAMLIT_SPACE_REPO`,
+  `HF_API_SPACE_REPO`, `HF_MLFLOW_SPACE_REPO`, `MLFLOW_TRACKING_URI`,
+  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
+- **Variables** : `AWS_BUCKET`, `MLFLOW_URI` et `AWS_DEFAULT_REGION`
+  (optionnelle).
+- **Environnement `model-promotion`** (Settings → Environments) avec un
+  relecteur requis, sinon la promotion n'attend aucune approbation. Les règles
+  de protection d'un dépôt privé demandent un plan payant.
+- Les workflows n'apparaissent dans l'onglet Actions qu'une fois présents sur
+  `main`.
+
+## Cycle de vie d'un modèle
+
+1. Airflow : consulter le rapport `03_retraining_dataset_report_musicAI` et le
+   monitoring.
+2. GitHub Actions : lancer `retrain_svm_at_update` et `retrain_cnn_at_update`
+   (partitions stables, alias `challenger`).
+3. GitHub Actions : lancer `validate_challengers` ; avec `promote`, un
+   relecteur approuve, puis l'alias de production est déplacé et l'ancien
+   modèle garde l'alias `previous_production` (retour arrière).
+4. Les API chargent le modèle de production par alias : redémarrer leur
+   service si elles ne le rechargent pas seules.
 
 ## Réentraînement SVM et CNN
 
-Le réentraînement mixte GTZAN + morceaux utilisateur est une procédure
-manuelle :
+Les workflows `retrain_svm_at_update` et `retrain_cnn_at_update` automatisent
+la préparation des partitions et l'entraînement. Le réentraînement mixte
+GTZAN + morceaux utilisateur reste aussi réalisable à la main, en local :
 
 1. **Examiner le monitoring et les données.** Une alerte Airflow peut aider à
    décider d'un réentraînement, mais ne le déclenche pas. Vérifier les labels,
@@ -140,11 +226,12 @@ manuelle :
    une vérification distinctes.
 
 Les prérequis, commandes et limites sont détaillés dans le
-[guide d&#39;entraînement](training/README.md). Le workflow GitHub existant utilise
+[guide d&#39;entraînement](training/README.md). Le workflow `train_model.yml` utilise
 un autre script SVM, limité à GTZAN ; son option de promotion peut être activée
-lors de son lancement manuel. Il ne lance pas cette procédure mixte.
+lors de son lancement manuel. Il ne lance pas cette procédure mixte, contrairement
+aux workflows `retrain_*_at_update`.
 
-## Caractéristiques audio
+## Caractéristiques audio utilisées par le modele "features" SVM
 
 ### 1. Métadonnées et durée
 

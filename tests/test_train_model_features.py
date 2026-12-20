@@ -163,6 +163,54 @@ def test_legacy_split_uses_union_of_initial_tests():
     assert not splits["test"] & splits["train"] and not splits["validation"] & splits["test"]
 
 
+def test_validation_compares_on_unseen_test_rows_then_promotes(datasets, prepared, tmp_path, monkeypatch):
+    import mlflow
+    from training import promote_validated, validate_challenger
+
+    reference, production = datasets
+    _, gt_images, prod_images = prepared
+    ref_path, prod_path, shared_path = (tmp_path / name for name in ("gtzan.csv", "production.csv", "shared.json"))
+    reference.to_csv(ref_path, index=False)
+    production.to_csv(prod_path, index=False)
+    manifest = prepare_manifest(pd.read_csv(ref_path), pd.read_csv(prod_path), gt_images, prod_images,
+                                gtzan_base=str(tmp_path), production_base=str(tmp_path))
+    shared_path.write_text(json.dumps(manifest), encoding="utf-8")
+    uri = f"sqlite:///{(tmp_path / 'validation.db').as_posix()}"
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
+    monkeypatch.setattr(sys, "argv", ["train", "--gtzan", str(ref_path), "--production", str(prod_path),
+                                     "--shared-manifest", str(shared_path)])
+    trainer.main()
+    client = mlflow.MlflowClient(uri)
+    client.set_registered_model_alias(trainer.MODEL_NAME, "production_classifier", "1")
+    trainer.main()
+
+    report = validate_challenger.validate(client, "svm", output_dir=tmp_path / "out", min_rows=1)
+    assert report["status"] == "passed"
+    assert report["production"]["seen_rows_origin"] == "manifest"
+    test_rows = sum(row["split"] == "test" for row in manifest["rows"])
+    assert report["evaluation"]["rows"] == test_rows
+    assert (tmp_path / "out" / "validation_report_svm.md").exists()
+    assert client.get_model_version(trainer.MODEL_NAME, "2").tags["validation_status"] == "passed"
+
+    result = promote_validated.promote(client, report)
+    assert result["promoted"] == f"{trainer.MODEL_NAME}/2"
+    aliases = client.get_registered_model(trainer.MODEL_NAME).aliases
+    assert str(aliases["production_classifier"]) == "2" and str(aliases["previous_production"]) == "1"
+    with pytest.raises(ValueError, match="déjà le modèle de production|changé"):
+        promote_validated.promote(client, report)
+
+
+def test_validation_blocks_genre_regression_and_failed_reports():
+    from training.validate_challenger import decide
+
+    base = {"accuracy": 0.8, "f1_weighted": 0.8, "recall_by_genre": {"rock": 0.9, "jazz": 0.7}}
+    better_but_worse_on_jazz = {"accuracy": 0.85, "f1_weighted": 0.85, "recall_by_genre": {"rock": 1.0, "jazz": 0.5}}
+    checks = decide(better_but_worse_on_jazz, base, rows=200, min_rows=100, max_genre_drop=0.1, min_accuracy=0.5)
+    assert {check["name"] for check in checks if not check["passed"]} == {"recall_by_genre"}
+    checks = decide(better_but_worse_on_jazz, base, rows=50, min_rows=100, max_genre_drop=0.3, min_accuracy=0.5)
+    assert {check["name"] for check in checks if not check["passed"]} == {"eval_rows"}
+
+
 def test_prepare_cli_writes_manifest(datasets, prepared, tmp_path):
     reference, production = datasets
     _, gt_images, prod_images = prepared

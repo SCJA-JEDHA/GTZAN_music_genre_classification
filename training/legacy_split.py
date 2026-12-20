@@ -17,7 +17,8 @@ from sklearn.model_selection import train_test_split
 CORRUPT_FILE = "jazz.00054.wav"
 
 
-def legacy_manifest(reference, *, test_size=0.2, validation_size=0.2, random_state=42):
+def legacy_splits(reference, *, test_size=0.2, validation_size=0.2, random_state=42):
+    """Partitions actually used by the initial SVM and CNN trainings."""
     svm_test = set(reference.loc[train_test_split(
         reference.index, test_size=test_size, random_state=random_state, stratify=reference["label"],
     )[1], "filename"])
@@ -25,11 +26,20 @@ def legacy_manifest(reference, *, test_size=0.2, validation_size=0.2, random_sta
     cnn_train_val, cnn_test = train_test_split(
         cnn, test_size=test_size, random_state=random_state, stratify=cnn["label"],
     )
-    _, cnn_validation = train_test_split(
+    cnn_train, cnn_validation = train_test_split(
         cnn_train_val, test_size=validation_size, random_state=random_state, stratify=cnn_train_val["label"],
     )
-    test = svm_test | set(cnn_test["filename"])
-    validation = set(cnn_validation["filename"]) - test
+    return {
+        "svm_test": svm_test, "svm_seen": set(reference["filename"]) - svm_test,
+        "cnn_test": set(cnn_test["filename"]), "cnn_validation": set(cnn_validation["filename"]),
+        "cnn_seen": set(cnn_train["filename"]) | set(cnn_validation["filename"]),
+    }
+
+
+def legacy_manifest(reference, *, test_size=0.2, validation_size=0.2, random_state=42):
+    splits = legacy_splits(reference, test_size=test_size, validation_size=validation_size, random_state=random_state)
+    test = splits["svm_test"] | splits["cnn_test"]
+    validation = splits["cnn_validation"] - test
     rows = []
     for filename in reference["filename"]:
         split = "test" if filename in test else "validation" if filename in validation else "train"

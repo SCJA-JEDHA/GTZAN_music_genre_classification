@@ -27,6 +27,7 @@ caches Python et artefacts MLflow.
 | [train_model.yml](train_model.yml) | `training/svm` | Entrainement manuel, pas de publication de Space |
 | [retrain_svm_at_update.yml](retrain_svm_at_update.yml) | `training/svm/train_model_features.py` | Reentrainement SVM mixte (GTZAN + production), challenger MLflow, pas de promotion |
 | [retrain_cnn_at_update.yml](retrain_cnn_at_update.yml) | `training/cnn/train_cnn.py` | Reentrainement CNN mixte (images harmonique/percussive), challenger MLflow, pas de promotion |
+| [validate_challengers.yml](validate_challengers.yml) | `training/validate_challenger.py`, `training/promote_validated.py` | Compare les alias `@challenger` aux modeles de production ; promotion optionnelle apres approbation |
 
 Les deux workflows de reentrainement se lancent a la main (**Run workflow**,
 en choisissant la branche `record_music_prod`) ou par push sur `main`, `dev` ou
@@ -97,6 +98,57 @@ Le test est plus gros que 20 % ; il ne change plus ensuite.
 Limite : le split CNN est recalcule (tri par genre, version de pandas) ; un
 tri different de celui de l'entrainement d'origine pourrait decaler legerement
 la liste.
+
+## Validation des challengers et promotion
+
+[validate_challengers.yml](validate_challengers.yml) (lancement manuel : choisir
+`svm`, `cnn` ou `both`) compare l'alias `@challenger` au modele de production.
+Il ne bouge aucun alias tant que la promotion n'est pas demandee.
+
+Jeu d'evaluation commun : les lignes `test` du **manifeste d'entrainement du
+challenger** (artefact `training_data_manifest.json` du run), moins toutes celles
+que le modele de production a vues en train ou validation. Pour un modele
+de production sans manifeste (entrainement initial), ses partitions sont
+reconstruites par `training/legacy_split.py` (SVM : tout sauf son test ; CNN :
+son train + sa validation). Les deux modeles sont donc rejoues sur des morceaux
+qu'aucun des deux n'a appris. Les features et images viennent des entrees
+loggees dans le run du challenger (`gtzan_input`, `production_input`).
+
+Criteres (tous obligatoires) :
+1. au moins `--min-rows` lignes evaluees (100 par defaut) ;
+2. accuracy du challenger >= production ;
+3. F1 pondere du challenger >= production ;
+4. aucune baisse de rappel par genre superieure a `--max-genre-drop` (0,10).
+Sans modele en production, seule l'accuracy minimale `--min-accuracy` s'applique.
+
+Metriques informatives du rapport (elles ne changent pas la decision) :
+- F1 macro, challenger et production (logge aussi dans MLflow) ;
+- recall et precision par genre, challenger et production ;
+- matrice de confusion de chaque modele (lignes = reel, colonnes = predit),
+  utile pour les confusions classiques rock/metal, country/blues, disco/pop.
+Avec une vingtaine de morceaux par genre en test, un morceau change le recall
+d'un genre de 0,05 : lire ces valeurs par genre avec prudence.
+
+Le rapport (`validation_report_<famille>.json` et `.md`) est affiche dans le
+resume du run, conserve en artefact et logge dans l'experience MLflow
+`model_validation` ; la version du challenger recoit les tags
+`validation_status` et `validation_run_id`.
+
+Promotion : cocher `promote`. Le job `promote` utilise l'environnement GitHub
+`model-promotion` : **creer cet environnement avec un relecteur requis**
+(Settings > Environments), sinon la promotion n'attend aucune approbation.
+`training/promote_validated.py` refuse si le rapport n'est pas `passed`, si
+l'alias challenger ou production a change depuis la validation, ou si le
+challenger a ete revalide. Il pose l'alias de production (`production_classifier`
+pour le SVM, `production_cnn` pour le CNN) et garde l'ancienne version sous
+l'alias `previous_production` pour le retour arriere. Pour le CNN l'alias
+n'est porte que par un seul modele (l'API le cherche dans tout le registre) :
+il est retire de l'ancien nom de modele.
+
+Limites : la reprise d'un modele CNN historique repose sur ses classes
+d'origine (`training/z_originals/cnn/train_cnn.py`) ; a verifier au premier run
+sur le vrai registre. Avec ~20 morceaux par genre, le rappel par genre est
+bruite : le seuil est volontairement large.
 
 ## Preparation du commit et identifiants historiques
 

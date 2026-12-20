@@ -421,6 +421,30 @@ d'instance, le budget et la durée maximale restent à définir et devront être
 des paramètres obligatoires avant activation. L'ancien DAG EC2 dans
 `backup_dags/` est une démonstration, pas un pipeline CNN prêt à être lancé.
 
+### Rapport des morceaux de réentraînement
+
+Le DAG `03_retraining_dataset_report_musicAI` (déclenchement manuel, lecture
+seule sur S3) dénombre les morceaux de production liés au réentraînement :
+- morceaux validés du catalogue `MUSIC_PROD/latest.json`, par genre ;
+- contenu du dernier manifeste `MUSIC_PROD/partitions/latest.json` : lignes
+  GTZAN et production, production par partition (train/validation/test) et par
+  genre, et morceaux **nouveaux** dans ce réentraînement (`split_origin = new`) ;
+- **candidats** pour le prochain réentraînement : morceaux du catalogue absents
+  du dernier manifeste, par genre ;
+- doublons suspects en attente de revue ou exclus.
+
+Le rapport est affiché dans les logs de la tâche `count_retraining_tracks` et
+conservé en XCom. Sans manifeste (aucun réentraînement), les candidats valent
+tout le catalogue. En ligne de commande, avec des identifiants AWS autorisés :
+
+```powershell
+python infrastructure\airflow\dags\musicai_retraining_report.py --bucket <bucket>
+```
+
+Le manifeste est réécrit à chaque exécution des workflows de réentraînement,
+même si l'entraînement échoue ensuite : « nouveaux » désigne donc le dernier
+manifeste préparé, pas forcément un modèle publié.
+
 ### Accès distant
 
 La stack Compose contient un service ngrok désactivé par défaut (profil

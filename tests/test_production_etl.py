@@ -245,3 +245,30 @@ def test_cached_fingerprint_preserves_decode_warning(prod_etl, s3_mock, monkeypa
     assert "track.mp3" in caplog.text
     assert "mp3_header_missing" in caplog.text
     assert "doublons non détectés" in caplog.text
+
+
+def test_retraining_report_counts_new_and_candidate_tracks(prod_etl, s3_mock):
+    report_module = importlib.import_module("musicai_retraining_report")
+    bucket = "test-bucket"
+    catalog_key = f"{prod_etl.PRODUCTION_PREFIX}images/catalogs/snap.csv"
+    catalog = pd.DataFrame({"track_id": [FIRST, SECOND, "third"], "label": ["rock", "rock", "jazz"]})
+    s3_mock.put_object(Bucket=bucket, Key=catalog_key, Body=catalog.to_csv(index=False))
+    prod_etl._write_json(s3_mock, bucket, prod_etl.LATEST_KEY, {"images": catalog_key})
+    prod_etl._write_json(s3_mock, bucket, f"{prod_etl.STATE_PREFIX}x.json", {"status": "pending"})
+
+    empty = report_module.build_report(s3_mock, bucket)
+    assert not empty["manifest_found"] and empty["candidates_for_next_retraining"] == 3
+
+    rows = [
+        {"source": "gtzan", "filename": "a.wav", "label": "rock", "split": "train", "split_origin": "inherited"},
+        {"source": "production", "track_id": FIRST, "label": "rock", "split": "test", "split_origin": "new"},
+        {"source": "production", "track_id": SECOND, "label": "rock", "split": "excluded"},
+    ]
+    prod_etl._write_json(s3_mock, bucket, report_module.PARTITIONS_KEY, {"rows": rows})
+    report = report_module.build_report(s3_mock, bucket)
+    assert report["production_rows"] == 1 and report["production_new_in_last_manifest"] == 1
+    assert report["production_by_split"]["test"] == 1
+    assert report["candidates_for_next_retraining"] == 2
+    assert report["candidates_by_genre"] == {"jazz": 1, "rock": 1}
+    assert report["reviews"]["pending"] == 1
+    assert "Candidats" in report_module.format_report(report)
