@@ -25,8 +25,8 @@ caches Python et artefacts MLflow.
 | [mlflow_server.yml](mlflow_server.yml) | `infrastructure/mlflow` | Manuelle, `HF_MLFLOW_SPACE_REPO` |
 | [airflow.yml](airflow.yml) | `infrastructure/airflow` | Aucune |
 | [train_model.yml](train_model.yml) | `training/svm` | Entrainement manuel, pas de publication de Space |
-| [retrain_svm.yml](retrain_svm.yml) | `training/svm/train_model_features.py` | Reentrainement SVM mixte (GTZAN + production), challenger MLflow, pas de promotion |
-| [retrain_cnn.yml](retrain_cnn.yml) | `training/cnn/train_cnn.py` | Reentrainement CNN mixte (images harmonique/percussive), challenger MLflow, pas de promotion |
+| [retrain_svm_at_update.yml](retrain_svm_at_update.yml) | `training/svm/train_model_features.py` | Reentrainement SVM mixte (GTZAN + production), challenger MLflow, pas de promotion |
+| [retrain_cnn_at_update.yml](retrain_cnn_at_update.yml) | `training/cnn/train_cnn.py` | Reentrainement CNN mixte (images harmonique/percussive), challenger MLflow, pas de promotion |
 
 Les deux workflows de reentrainement se lancent a la main (**Run workflow**,
 en choisissant la branche `record_music_prod`) ou par push sur `main`, `dev` ou
@@ -43,8 +43,8 @@ Les secrets applicatifs restent dans les settings du Space, jamais dans l'image.
 
 ## Reentrainement SVM et CNN : strategie de partitions train / validation / test
 
-Le workflow [retrain_svm.yml](retrain_svm.yml) et son jumeau
-[retrain_cnn.yml](retrain_cnn.yml) preparent un manifeste de
+Le workflow [retrain_svm_at_update.yml](retrain_svm_at_update.yml) et son jumeau
+[retrain_cnn_at_update.yml](retrain_cnn_at_update.yml) preparent un manifeste de
 partitions commun au SVM et au CNN (`training/prepare_shared_dataset.py`).
 Les deux partagent le meme groupe de concurrence (`musicai-mixed-training`) :
 ils s'executent l'un apres l'autre et ne s'ecrasent pas le manifeste. Le CNN

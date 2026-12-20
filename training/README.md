@@ -26,7 +26,7 @@
   en train, validation ou test y restent (le test ne fuit jamais vers le
   train), seuls les nouveaux morceaux sont répartis par hachage déterministe
   de leur identifiant, et une paire d'images identique à une image existante
-  suit sa partition. Le workflow `retrain_svm.yml` conserve ce manifeste dans
+  suit sa partition. Le workflow `retrain_svm_at_update.yml` conserve ce manifeste dans
   `MUSIC_PROD/partitions/latest.json`. S'il n'existe pas encore (premier
   réentraînement), `python -m training.legacy_split --gtzan chemin\features_30_sec.csv
   --output chemin\partitions_precedentes.json` reconstruit les partitions des
@@ -83,7 +83,7 @@
   pas que des images associées à tort dans un catalogue correspondent
   acoustiquement au morceau : les catalogues doivent être fiables.
 
-  Le workflow `.github/workflows/retrain_svm.yml` lance le SVM mixte après
+  Le workflow `.github/workflows/retrain_svm_at_update.yml` lance le SVM mixte après
   un push modifiant `svm/train_model_features.py` sur `main`, `dev` ou
   `record_music_prod`. Il peut aussi être lancé manuellement depuis l'onglet
   Actions, avec « Run workflow » et la branche souhaitée. Pour que GitHub
