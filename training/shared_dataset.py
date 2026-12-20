@@ -94,7 +94,7 @@ def _location(value, base):
 
 
 def prepare_manifest(reference, production, gtzan_images, production_images, *, gtzan_base, production_base,
-                     test_size=0.2, validation_size=0.2, random_state=42):
+                     test_size=0.2, validation_size=0.2, random_state=42, previous_manifest=None):
     columns, rows = _feature_rows(reference, production)
     gtzan = _catalog_lookup(gtzan_images, "filename", {"filename", "label", "harmo_path", "percu_path"})
     prod = _catalog_lookup(production_images, "track_id", {
@@ -125,18 +125,78 @@ def prepare_manifest(reference, production, gtzan_images, production_images, *, 
     labels = [row["label"] for row in included]
     if set(labels) != set(reference["label"]):
         raise ValueError("Au moins un genre GTZAN n'a aucune paire d'images utilisable")
-    train_val, test = train_test_split(indices, test_size=test_size, random_state=random_state, stratify=labels)
-    train, validation = train_test_split(
-        train_val, test_size=validation_size, random_state=random_state,
-        stratify=[rows[index]["label"] for index in train_val],
-    )
-    for split, indices in (("train", train), ("validation", validation), ("test", test)):
-        for index in indices:
-            rows[index]["split"] = split
+    if previous_manifest is None:
+        train_val, test = train_test_split(indices, test_size=test_size, random_state=random_state, stratify=labels)
+        train, validation = train_test_split(
+            train_val, test_size=validation_size, random_state=random_state,
+            stratify=[rows[index]["label"] for index in train_val],
+        )
+        for split, indices in (("train", train), ("validation", validation), ("test", test)):
+            for index in indices:
+                rows[index]["split"] = split
+                rows[index]["split_origin"] = "new"
+    else:
+        _assign_with_history(rows, included, previous_manifest, test_size, validation_size, random_state)
     return {
         "schema_version": 2, "feature_columns": columns, "test_size": test_size,
         "validation_size_of_train": validation_size, "random_state": random_state, "rows": rows,
     }
+
+
+def _identity(row):
+    return f"gtzan:{row['filename']}" if row["source"] == "gtzan" else f"production:{row['track_id']}"
+
+
+def _hash_split(identity, test_size, validation_size, random_state):
+    """Deterministic split: a track always lands in the same partition for a given seed."""
+    digest = hashlib.sha256(f"{random_state}:{identity}".encode("utf-8")).digest()
+    draw = int.from_bytes(digest[:8], "big") / 2**64
+    if draw < test_size:
+        return "test"
+    if draw < test_size + (1 - test_size) * validation_size:
+        return "validation"
+    return "train"
+
+
+def _assign_with_history(rows, included, previous_manifest, test_size, validation_size, random_state):
+    """Keep every previous partition; only new tracks are assigned, so old test data never leaks into train."""
+    if previous_manifest.get("schema_version") != 2:
+        raise ValueError("Version du manifeste précédent incompatible")
+    previous = {}
+    for row in previous_manifest["rows"]:
+        if row.get("split") in {"train", "validation", "test"}:
+            previous[_identity(row)] = row["split"]
+    content_split = {}
+    new_rows = []
+    for row in included:
+        split = previous.get(_identity(row))
+        if split is None:
+            new_rows.append(row)
+            continue
+        row["split"], row["split_origin"] = split, "inherited"
+        content = (row["images"]["harmo"]["sha256"], row["images"]["percu"]["sha256"])
+        content_split.setdefault(content, split)
+    priority = {"test": 0, "validation": 1, "train": 2}
+    pending = {}
+    for row in new_rows:
+        split = _hash_split(_identity(row), test_size, validation_size, random_state)
+        content = (row["images"]["harmo"]["sha256"], row["images"]["percu"]["sha256"])
+        pending[content] = min(pending.get(content, split), split, key=priority.get)
+    for row in new_rows:
+        content = (row["images"]["harmo"]["sha256"], row["images"]["percu"]["sha256"])
+        # an identical image pair must stay in the same partition as its existing copy
+        row["split"] = content_split.get(content, pending[content])
+        row["split_origin"] = "new"
+
+
+def check_no_leakage(manifest, previous_manifest):
+    """Raise if a track that was in test or validation is now in another partition."""
+    current = {_identity(row): row["split"] for row in manifest["rows"]}
+    for row in previous_manifest["rows"]:
+        before = row.get("split")
+        after = current.get(_identity(row))
+        if before in {"test", "validation"} and after not in {None, "excluded", before}:
+            raise ValueError(f"Fuite : {_identity(row)} était en {before}, maintenant en {after}")
 
 
 def validate_manifest(manifest, reference, production, *, verify_images=True):

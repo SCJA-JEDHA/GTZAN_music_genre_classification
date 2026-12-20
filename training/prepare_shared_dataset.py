@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from training.shared_dataset import prepare_manifest
+from training.shared_dataset import check_no_leakage, prepare_manifest
 from training.svm.train_model_features import _production_from_manifest, _read_csv, _s3_object
 
 
@@ -22,7 +22,11 @@ def main():
     parser.add_argument("--test-size", type=float, default=0.2)
     parser.add_argument("--validation-size", type=float, default=0.2, help="Fraction du train initial")
     parser.add_argument("--random-state", type=int, default=42)
+    parser.add_argument("--previous-manifest", help="Manifeste du précédent entraînement : ses partitions sont conservées")
     args = parser.parse_args()
+    previous_manifest = None
+    if args.previous_manifest:
+        previous_manifest = json.loads(Path(args.previous_manifest).read_text(encoding="utf-8"))
     reference = _read_csv(args.gtzan)
     if args.gtzan_images:
         gtzan_images = _read_csv(args.gtzan_images)
@@ -52,7 +56,10 @@ def main():
         production_images, gtzan_base=args.gtzan_image_base,
         production_base=production_base, test_size=args.test_size,
         validation_size=args.validation_size, random_state=args.random_state,
+        previous_manifest=previous_manifest,
     )
+    if previous_manifest:
+        check_no_leakage(manifest, previous_manifest)
     with Path(args.output).open("x", encoding="utf-8") as output:
         json.dump(manifest, output, ensure_ascii=False, indent=2)
     for split in ("train", "validation", "test", "excluded"):

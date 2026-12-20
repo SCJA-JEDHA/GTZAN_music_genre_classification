@@ -127,6 +127,42 @@ def test_production_image_snapshot_is_checked_on_s3(datasets, prepared, tmp_path
         validate_manifest(manifest, reference, production)
 
 
+def test_retraining_keeps_previous_partitions(datasets, prepared, tmp_path):
+    from training.shared_dataset import check_no_leakage
+
+    reference, production = datasets
+    manifest, gt_images, prod_images = prepared
+    extra = pd.DataFrame({
+        "track_id": [f"new-{i}" for i in range(10)], "session_id": ["session-2"] * 10,
+        "dedup_status": ["clear"] * 10, "feature_a": np.arange(10.0), "feature_b": np.arange(10.0),
+        "label": ["rock"] * 5 + ["jazz"] * 5,
+    })
+    production2 = pd.concat([production, extra], ignore_index=True)
+    prod_images2 = pd.concat([prod_images, extra[["track_id", "session_id", "label", "dedup_status"]].assign(
+        harmo_key="image.png", percu_key="image.png")], ignore_index=True)
+    second = prepare_manifest(reference, production2, gt_images, prod_images2, gtzan_base=str(tmp_path),
+                              production_base=str(tmp_path), previous_manifest=manifest)
+    for old, new in zip(manifest["rows"], second["rows"]):
+        assert new["split"] == old["split"] and new["split_origin"] == "inherited"
+    assert {row["split_origin"] for row in second["rows"][60:]} == {"new"}
+    check_no_leakage(second, manifest)
+
+
+def test_legacy_split_uses_union_of_initial_tests():
+    from training.legacy_split import legacy_manifest
+
+    reference = pd.DataFrame({
+        "filename": [f"{g}.{i:05d}.wav" for g in ("rock", "jazz") for i in range(50)],
+        "label": ["rock"] * 50 + ["jazz"] * 50,
+    })
+    rows = legacy_manifest(reference)["rows"]
+    splits = {split: {row["filename"] for row in rows if row["split"] == split}
+              for split in ("train", "validation", "test")}
+    assert sum(map(len, splits.values())) == 100
+    assert len(splits["test"]) >= 20
+    assert not splits["test"] & splits["train"] and not splits["validation"] & splits["test"]
+
+
 def test_prepare_cli_writes_manifest(datasets, prepared, tmp_path):
     reference, production = datasets
     _, gt_images, prod_images = prepared

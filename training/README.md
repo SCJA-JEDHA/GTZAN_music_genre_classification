@@ -21,6 +21,20 @@
   python -m training.prepare_shared_dataset --gtzan chemin\gtzan.csv --production-manifest s3://<bucket>/MUSIC_PROD/latest.json --gtzan-image-base chemin\Data --output chemin\partitions.json
   ```
 
+  Lors d'un réentraînement, passer le manifeste précédent avec
+  `--previous-manifest chemin\partitions_precedentes.json` : les morceaux déjà
+  en train, validation ou test y restent (le test ne fuit jamais vers le
+  train), seuls les nouveaux morceaux sont répartis par hachage déterministe
+  de leur identifiant, et une paire d'images identique à une image existante
+  suit sa partition. Le workflow `retrain_svm.yml` conserve ce manifeste dans
+  `MUSIC_PROD/partitions/latest.json`. S'il n'existe pas encore (premier
+  réentraînement), `python -m training.legacy_split --gtzan chemin\features_30_sec.csv
+  --output chemin\partitions_precedentes.json` reconstruit les partitions des
+  entraînements initiaux : le SVM (split 80/20 du CSV brut) et le CNN (CSV trié
+  sans `jazz.00054.wav`, 80/20 puis validation 20 %) n'ont pas le même test,
+  donc le test est leur **union** (368 morceaux), la validation est celle du
+  CNN hors test, le reste est en train.
+
   La préparation lit les deux catalogues de l'instantané `MUSIC_PROD`. Par
   défaut elle cherche les images GTZAN dans `Data/img_harmo/<genre>/` et
   `Data/img_percu/<genre>/`, avec le nom transformé par l'ancien script CNN

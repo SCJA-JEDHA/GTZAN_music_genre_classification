@@ -10,8 +10,9 @@ on:
 permissions:
   contents: read
 
+# Même groupe que le CNN : les deux workflows lisent et écrivent le même manifeste de partitions
 concurrency:
-  group: musicai-mixed-svm-training
+  group: musicai-mixed-training
   cancel-in-progress: false
 
 jobs:
@@ -80,13 +81,34 @@ jobs:
 
       - name: Préparer les partitions communes
         run: |
+          python - <<'PY'
+          import os
+          import boto3
+          from botocore.exceptions import ClientError
+          try:
+              body = boto3.client("s3").get_object(Bucket=os.environ["AWS_BUCKET"], Key="MUSIC_PROD/partitions/latest.json")["Body"].read()
+          except ClientError as exc:
+              if exc.response["Error"]["Code"] not in {"NoSuchKey", "404", "NotFound"}:
+                  raise
+              print("Aucun manifeste précédent : partitions reconstruites depuis les entraînements initiaux")
+          else:
+              with open(os.path.join(os.environ["RUNNER_TEMP"], "previous_partitions.json"), "wb") as output:
+                  output.write(body)
+          PY
+          if [ ! -f "$RUNNER_TEMP/previous_partitions.json" ]; then
+            python -m training.legacy_split --gtzan "$GTZAN_BASE/features_30_sec.csv" \
+              --output "$RUNNER_TEMP/previous_partitions.json"
+          fi
+          previous=(--previous-manifest "$RUNNER_TEMP/previous_partitions.json")
           python -m training.prepare_shared_dataset \
             --gtzan "$GTZAN_BASE/features_30_sec.csv" \
             --gtzan-image-base "$GTZAN_BASE" \
             --production "$PRODUCTION_FEATURES" \
             --production-images "$PRODUCTION_IMAGES" \
             --production-image-base "s3://$AWS_BUCKET" \
+            "${previous[@]}" \
             --output "$RUNNER_TEMP/partitions.json"
+          aws s3 cp "$RUNNER_TEMP/partitions.json" "s3://$AWS_BUCKET/MUSIC_PROD/partitions/latest.json"
 
       - name: Conserver l'instantané et les partitions
         uses: actions/upload-artifact@v4
