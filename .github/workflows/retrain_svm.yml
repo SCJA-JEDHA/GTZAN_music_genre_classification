@@ -1,0 +1,116 @@
+name: Réentraînement SVM mixte
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, dev, record_music_prod]
+    paths:
+      - 'training/svm/train_model_features.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: musicai-mixed-svm-training
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      AWS_BUCKET: ${{ vars.AWS_BUCKET }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || 'eu-west-3' }}
+      MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: training/svm/requirements.txt
+
+      - name: Installer les dépendances
+        run: |
+          python -m pip install -r training/svm/requirements.txt
+          python -m pip install pytest pytest-timeout "moto[s3]"
+
+      - name: Tester le SVM mixte
+        run: python -m pytest tests/test_train_model_features.py -q --rootdir=. --timeout=600
+
+      - name: Figer le dernier instantané de production
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import uuid
+          from pathlib import Path
+
+          import boto3
+
+          bucket = os.environ["AWS_BUCKET"]
+          if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket):
+              raise ValueError("La variable GitHub AWS_BUCKET doit contenir un nom de bucket S3 valide")
+          if not os.environ["MLFLOW_TRACKING_URI"]:
+              raise ValueError("Le secret MLFLOW_TRACKING_URI est requis")
+          response = boto3.client("s3").get_object(Bucket=bucket, Key="MUSIC_PROD/latest.json")
+          snapshot = json.loads(response["Body"].read())
+          snapshot_id = str(uuid.UUID(snapshot["snapshot_id"]))
+          features = f"MUSIC_PROD/features/catalogs/{snapshot_id}.csv"
+          images = f"MUSIC_PROD/images/catalogs/{snapshot_id}.csv"
+          if snapshot["features"] != features or snapshot["images"] != images:
+              raise ValueError("Les catalogues ne correspondent pas à l'instantané de production")
+          root = f"s3://{bucket}"
+          gtzan_base = f"{root}/music-database/gtzan-dataset-music-genre-classification/Data"
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+              output.write(f"GTZAN_BASE={gtzan_base}\n")
+              output.write(f"PRODUCTION_FEATURES={root}/{features}\n")
+              output.write(f"PRODUCTION_IMAGES={root}/{images}\n")
+          Path(os.environ["RUNNER_TEMP"], "production_snapshot.json").write_text(
+              json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8"
+          )
+          print(f"Instantané de production : {snapshot_id}")
+          PY
+
+      - name: Préparer les partitions communes
+        run: |
+          python -m training.prepare_shared_dataset \
+            --gtzan "$GTZAN_BASE/features_30_sec.csv" \
+            --gtzan-image-base "$GTZAN_BASE" \
+            --production "$PRODUCTION_FEATURES" \
+            --production-images "$PRODUCTION_IMAGES" \
+            --production-image-base "s3://$AWS_BUCKET" \
+            --output "$RUNNER_TEMP/partitions.json"
+
+      - name: Conserver l'instantané et les partitions
+        uses: actions/upload-artifact@v4
+        with:
+          name: svm-dataset-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/production_snapshot.json
+            ${{ runner.temp }}/partitions.json
+          if-no-files-found: error
+
+      - name: Réveiller le serveur MLflow
+        run: |
+          for i in $(seq 1 40); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "${MLFLOW_TRACKING_URI%/}/health" || true)
+            echo "tentative $i : HTTP $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 15
+          done
+          echo "Le serveur MLflow ne répond pas"
+          exit 1
+
+      - name: Entraîner le challenger SVM
+        run: |
+          python -m training.svm.train_model_features \
+            --gtzan "$GTZAN_BASE/features_30_sec.csv" \
+            --production "$PRODUCTION_FEATURES" \
+            --shared-manifest "$RUNNER_TEMP/partitions.json"
