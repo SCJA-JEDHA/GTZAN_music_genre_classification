@@ -13,6 +13,7 @@ __pycache__/
 **/.env.*
 
 **/*.cfg
+/mlruns
 *.db
 *.sqlite
 *.sqlite3
