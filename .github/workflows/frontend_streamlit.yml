@@ -1,22 +1,94 @@
 name: Sync streamlit vers HF Space
 
 on:
+  push:
+    branches: [main, dev, record_music_prod ]
+    paths:
+      - 'apps/frontend/**'
+      - '.github/workflows/**'
+      - 'tests/**'
+      - 'pytest.ini'
+      - 'scripts/prepare_hf_snapshot.py'
+
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - 'apps/frontend/**'
+      - '.github/workflows/**'
+      - 'tests/**'
+      - 'pytest.ini'
+      - 'scripts/prepare_hf_snapshot.py'
   workflow_dispatch:
     inputs:
       confirm_deploy:
         description: 'Confirmer le remplacement du Space Streamlit apres validation'
         type: boolean
-        default: false
+        default: true
         required: true
 
 permissions:
   contents: read
 
 jobs:
-  select_branch:
+  test:
     runs-on: ubuntu-latest
+    env:
+      STREAMLIT_APP_PATH: ${{ github.workspace }}/apps/frontend/streamlit_music_app4.py
     steps:
-      - name: Choisir la branche du frontend
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Installer les dépendances
         run: |
-          echo "Selectionnez record_music_prod pour executer le workflow de deploiement."
-          exit 1
+          python -m pip install --upgrade pip
+          pip install -r tests/requirements-test.txt
+          # si l'app a son propre requirements.txt (déps de prod à jour), l'installer aussi :
+          if [ -f apps/frontend/requirements.txt ]; then pip install -r apps/frontend/requirements.txt; fi
+
+      - name: Lancer les tests
+        run: pytest tests/ -v --rootdir=.
+
+      - name: Verifier l'image et ses dependances a l'execution
+        run: |
+          docker build -t musicai-frontend apps/frontend
+          docker run --rm --network none --entrypoint python musicai-frontend -c "import streamlit, mlflow, sklearn"
+
+  sync:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_deploy
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-hf-frontend
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Preparer un snapshot sans historique ni secrets locaux
+        run: python scripts/prepare_hf_snapshot.py apps/frontend "$RUNNER_TEMP/hf-frontend" --stamp-version
+
+      - name: Push vers le Space HuggingFace
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_USERNAME: ${{secrets.HF_USERNAME}}
+          SPACE_REPO: ${{secrets.HF_STREAMLIT_SPACE_REPO}}
+        run: |
+          cd "$RUNNER_TEMP/hf-frontend"
+          git init -b main
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -m "Deploy frontend from ${GITHUB_SHA}"
+
+          git remote add hf-space "https://${HF_USERNAME}:${HF_TOKEN}@huggingface.co/spaces/${SPACE_REPO}"
+          git push hf-space main --force

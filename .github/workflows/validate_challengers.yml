@@ -1,0 +1,117 @@
+name: Validation des challengers
+
+on:
+  workflow_dispatch:
+    inputs:
+      family:
+        description: 'Modèle à valider'
+        type: choice
+        options: [both, svm, cnn]
+        default: both
+      promote:
+        description: 'Promouvoir après validation (approbation manuelle requise)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Même groupe que les réentraînements : pas de validation pendant qu'un challenger change
+concurrency:
+  group: musicai-mixed-training
+  cancel-in-progress: false
+
+env:
+  AWS_BUCKET: ${{ vars.AWS_BUCKET }}
+  AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+  AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || 'eu-west-3' }}
+  MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        family: ${{ fromJSON(inputs.family == 'both' && '["svm","cnn"]' || format('["{0}"]', inputs.family)) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: training/svm/requirements.txt
+
+      - name: Installer les dépendances
+        run: |
+          python -m pip install -r training/svm/requirements.txt
+          python -m pip install pytest pytest-timeout "moto[s3]"
+          if [ "${{ matrix.family }}" = "cnn" ]; then
+            python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          fi
+
+      - name: Tester la validation
+        run: python -m pytest tests/test_train_model_features.py -q --rootdir=. --timeout=900 -k "validation or legacy"
+
+      - name: Réveiller le serveur MLflow
+        run: |
+          for i in $(seq 1 40); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "${MLFLOW_TRACKING_URI%/}/health" || true)
+            echo "tentative $i : HTTP $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 15
+          done
+          echo "Le serveur MLflow ne répond pas"
+          exit 1
+
+      - name: Comparer le challenger au modèle de production
+        id: compare
+        run: |
+          python -m training.validate_challenger --family "${{ matrix.family }}" --output-dir "$RUNNER_TEMP/report" | tee "$RUNNER_TEMP/summary.txt"
+          cat "$RUNNER_TEMP/report/validation_report_${{ matrix.family }}.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Conserver le rapport
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-report-${{ matrix.family }}
+          path: ${{ runner.temp }}/report
+          if-no-files-found: error
+
+  promote:
+    # Le rapport doit être 'passed' ; l'environnement impose l'approbation d'un relecteur
+    needs: validate
+    if: ${{ inputs.promote }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: model-promotion
+    strategy:
+      fail-fast: false
+      matrix:
+        family: ${{ fromJSON(inputs.family == 'both' && '["svm","cnn"]' || format('["{0}"]', inputs.family)) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: training/svm/requirements.txt
+
+      - name: Installer les dépendances
+        run: python -m pip install -r training/svm/requirements.txt
+
+      - name: Télécharger le rapport
+        uses: actions/download-artifact@v4
+        with:
+          name: validation-report-${{ matrix.family }}
+          path: ${{ runner.temp }}/report
+
+      - name: Promouvoir le challenger validé
+        run: python -m training.promote_validated --report "$RUNNER_TEMP/report/validation_report_${{ matrix.family }}.json"
