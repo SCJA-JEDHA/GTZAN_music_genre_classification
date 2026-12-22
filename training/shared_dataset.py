@@ -27,6 +27,16 @@ def _read_bytes(location):
     return Path(location).read_bytes()
 
 
+def _load_shared_manifest(location):
+    if location.startswith("s3://"):
+        from training.svm.train_model_features import _s3_object
+
+        bucket, key = _s3_object(location)
+        return json.loads(boto3.client("s3").get_object(Bucket=bucket, Key=key)["Body"].read())
+    with open(location, encoding="utf-8") as file:
+        return json.load(file)
+
+
 def _image_hash(location):
     content = _read_bytes(location)
     try:

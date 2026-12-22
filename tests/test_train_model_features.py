@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 from sklearn.model_selection import train_test_split
 
-from training.shared_dataset import prepare_manifest, validate_manifest
+from training.shared_dataset import _load_shared_manifest, prepare_manifest, validate_manifest
 from training.svm import train_model_features as trainer
 
 
@@ -327,6 +327,16 @@ def test_loads_published_production_catalog_from_manifest(datasets, s3_mock):
     result, manifest = trainer._production_from_manifest("s3://test-bucket/MUSIC_PROD/latest.json")
     pd.testing.assert_frame_equal(result, production)
     assert manifest["features"] == key
+
+
+def test_shared_manifest_is_loaded_the_same_way_for_svm_and_cnn_from_s3(s3_mock, tmp_path):
+    manifest = {"schema_version": 2, "rows": []}
+    key = "MUSIC_PROD/partitions/latest.json"
+    s3_mock.put_object(Bucket="test-bucket", Key=key, Body=json.dumps(manifest))
+    assert _load_shared_manifest(f"s3://test-bucket/{key}") == manifest
+    local = tmp_path / "partitions.json"
+    local.write_text(json.dumps(manifest), encoding="utf-8")
+    assert _load_shared_manifest(str(local)) == manifest
 
 
 def test_manifest_rejects_unexpected_catalog_key(s3_mock):

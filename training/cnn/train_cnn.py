@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import inspect
 import io
-import json
 import os
 import random
 
@@ -17,7 +16,7 @@ from sklearn.metrics import accuracy_score, f1_score
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
-from training.shared_dataset import _read_bytes, validate_manifest
+from training.shared_dataset import _load_shared_manifest, _read_bytes, validate_manifest
 from training.svm.train_model_features import _production_from_manifest, _read_csv
 
 
@@ -123,7 +122,7 @@ def main():
     production_input = parser.add_mutually_exclusive_group(required=True)
     production_input.add_argument("--production")
     production_input.add_argument("--production-manifest")
-    parser.add_argument("--shared-manifest", required=True)
+    parser.add_argument("--shared-manifest", required=True, help="Manifeste commun local ou s3://bucket/clé")
     parser.add_argument("--epochs", type=int, default=200)
     parser.add_argument("--patience", type=int, default=7)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -138,8 +137,7 @@ def main():
         _production_from_manifest(args.production_manifest) if args.production_manifest
         else (_read_csv(args.production), None)
     )
-    with open(args.shared_manifest, encoding="utf-8") as file:
-        manifest = json.load(file)
+    manifest = _load_shared_manifest(args.shared_manifest)
     validate_manifest(manifest, reference, production)
     random.seed(args.random_state)
     np.random.seed(args.random_state)

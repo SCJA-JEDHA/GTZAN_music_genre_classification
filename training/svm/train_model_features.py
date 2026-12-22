@@ -18,6 +18,8 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.svm import SVC
 
+from training.shared_dataset import _load_shared_manifest
+
 
 MODEL_NAME = "MGC_features_SVM_baseline"
 ALLOWED_DEDUP_STATUSES = {"clear", "reviewed_distinct"}
@@ -129,7 +131,7 @@ def main():
     production_input = parser.add_mutually_exclusive_group(required=True)
     production_input.add_argument("--production", help="CSV production dédupliqué local ou S3")
     production_input.add_argument("--production-manifest", help="Manifeste S3 du catalogue de production")
-    parser.add_argument("--shared-manifest", required=True, help="Manifeste commun préparé avant les entraînements")
+    parser.add_argument("--shared-manifest", required=True, help="Manifeste commun local ou s3://bucket/clé")
     parser.add_argument("--random-state", type=int, default=42)
     args = parser.parse_args()
 
@@ -139,8 +141,7 @@ def main():
         production, manifest = _production_from_manifest(args.production_manifest)
     else:
         production, manifest = _read_csv(args.production), None
-    with open(args.shared_manifest, encoding="utf-8") as file:
-        shared_manifest = json.load(file)
+    shared_manifest = _load_shared_manifest(args.shared_manifest)
     model, encoder, X_train, predictions, metrics = train(reference, production, shared_manifest, random_state=args.random_state)
     mlflow.set_tracking_uri(tracking_uri)
     mlflow.set_experiment("audio_classifier")
