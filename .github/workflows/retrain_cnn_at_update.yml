@@ -2,20 +2,46 @@ name: Réentraînement CNN mixte
 
 on:
   workflow_dispatch:
+    inputs:
+      etape:
+        description: "Limite d'exécution"
+        type: choice
+        options: [build-image, run-tests, cnn_train]
+        default: build-image
   push:
-    branches: [main, dev, record_music_prod]
+    branches: [main, dev, record_music_prod, retrain_cnn]
     paths:
-      - 'training/cnn/train_cnn.py'
+      - 'training/cnn/Dockerfile'
+      - 'training/cnn/requirements_cnn.txt'
+      - 'training/cnn/train_cnn_lightning.py'
+      - 'training/cnn/cnn_model.py'
 
 permissions:
   contents: read
+  packages: write
 
-# Même groupe que le SVM : les deux workflows lisent et écrivent le même manifeste de partitions
+env:
+  IMAGE_NAME: ghcr.io/scja-jedha/gtzan-cnn-train
+
 concurrency:
   group: musicai-mixed-training
   cancel-in-progress: false
 
 jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Récupération du code
+        uses: actions/checkout@v4
+
+      - name: Construction de l'image
+        run: docker build -t "$IMAGE_NAME:${{ github.sha }}" training/cnn
+
+      - name: Test de l'image
+        run: docker run --rm "$IMAGE_NAME:${{ github.sha }}" python -c "import cnn_model"
+
+
   train:
     runs-on: ubuntu-latest
     timeout-minutes: 240
@@ -25,6 +51,7 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || 'eu-west-3' }}
       MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+      MANIFEST_KEY: ${{secrets.MANIFEST_KEY}}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

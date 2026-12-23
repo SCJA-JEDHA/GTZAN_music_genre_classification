@@ -8,12 +8,13 @@ on:
       - 'tests/test_train_model_features.py'
       - '.github/workflows/train_model.yml'
   push:
-    branches: [main, dev, record_music_prod]
+    branches: [main, dev, record_music_prod, retrain_cnn]
     paths:
-      - 'training/svm/**'
-      - 'tests/test_train_and_promote.py'
-      - 'tests/test_train_model_features.py'
-      - '.github/workflows/train_model.yml'
+    paths:
+      - 'training/cnn/Dockerfile'
+      - 'training/cnn/requirements_cnn.txt'
+      - 'training/cnn/train_cnn_lightning.py'
+      - 'training/cnn/cnn_model.py'
   # Entraînement réel : lancé à la main uniquement
   workflow_dispatch:
     inputs:
