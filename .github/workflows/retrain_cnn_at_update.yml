@@ -35,6 +35,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Imprint image
+        run: echo "TAG=$(git rev-parse HEAD:training/cnn)" >> "$GITHUB_ENV"
+
       - name: Login GHCR
         uses: docker/login-action@v3
         with:
@@ -45,50 +48,64 @@ jobs:
       - name: Check same commit Image
         id: exists
         run: |
-          if docker manifest inspect "$IMAGE_NAME:${{ github.sha }}" > /dev/null 2>&1; then
+          if docker manifest inspect "$IMAGE_NAME:$TAG" > /dev/null 2>&1; then
             echo "exists=true" >> $GITHUB_OUTPUT
           else
             echo "exists=false" >> $GITHUB_OUTPUT
           fi
 
       - name: Build Docker image
-        run: docker build -t $IMAGE_NAME:latest -f training/cnn
+        if: ${{ steps.exists.outputs.exists == 'false' }}
+        run: docker build -t $IMAGE_NAME:$TAG training/cnn
+
+      - name: Test Docker image
+        if: ${{ steps.exists.outputs.exists == 'false' }}
+        run: docker run --rm  "$IMAGE_NAME:$TAG" python -c "import train_cnn"
+
+      - name: Push Docker Image
+        if: ${{ steps.exists.outputs.exists == 'false' }}
+        run: |
+          docker push "$IMAGE_NAME:$TAG"
+
+      - name: Set output image
+        id: build
+        run: echo "image=$IMAGE_NAME:$TAG" >> $GITHUB_OUTPUT
+          
+  train:
+    needs: image
+
 
 
   train:
+    needs: image
+    if: ${{ !cancelled() && needs.image.result != 'failure' && (github.event_name != 'push' || contains(github.event.head_commit.message, '[train]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
       AWS_BUCKET: ${{ vars.AWS_BUCKET }}
+      BUCKET: ${{ vars.AWS_BUCKET }}
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || 'eu-west-3' }}
       MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
-      GTZAN: ${{ inputs.gtzan }}
-      PRODUCTION: ${{ inputs.production }}
-      SHARED_MANIFEST: ${{ inputs.manifest }}
+      LIGHTNING_API_KEY: ${{ secrets.LIGHTNING_API_KEY }}
+      LIGHTNING_TEAMSPACE: ${{ vars.LIGHTNING_TEAMSPACE || 'training-space' }}
+      PRODUCTION_FEATURES: ${{ inputs.production }}
+      MANIFEST: ${{ inputs.manifest }}
       MONITORING_PLAN: ${{ inputs.monitoring_plan }}
     steps:
-      - name: Checkout
+      - name: 1. Récupérer le code
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: 2. Installer Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: training/svm/requirements.txt
+          python-version: '3.12'
 
-      - name: Installer les dépendances
-        run: |
-          python -m pip install -r training/svm/requirements.txt
-          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install pytest pytest-timeout "moto[s3]"
+      - name: 3. Installer les outils de lancement
+        run: python -m pip install lightning-sdk python-dotenv boto3 "mlflow-skinny==3.5.0"
 
-      - name: Tester le CNN mixte
-        run: python -m pytest tests/test_train_model_features.py -q --rootdir=. --timeout=900
-
-      - name: Réveiller le serveur MLflow
+      - name: 4. Réveiller le serveur MLflow
         run: |
           for i in $(seq 1 40); do
             code=$(curl -s -o /dev/null -w '%{http_code}' "${MLFLOW_TRACKING_URI%/}/health" || true)
@@ -99,17 +116,41 @@ jobs:
           echo "Le serveur MLflow ne répond pas"
           exit 1
 
-      - name: Enregistrer la tentative automatique CNN
+      - name: 5. Choisir l'image
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "IMAGE=${{ needs.image.outputs.image }}" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          python - <<'PY'
+          import os
+          import sys
+          from mlflow import MlflowClient
+
+          client = MlflowClient()
+          champions = [m for m in client.search_registered_models() if "production_cnn" in m.aliases]
+          if len(champions) != 1:
+              sys.exit(f"Il faut un seul champion production_cnn, trouvé : {len(champions)}")
+          version = client.get_model_version_by_alias(champions[0].name, "production_cnn")
+          image = client.get_run(version.run_id).data.tags.get("image")
+          if not image:
+              sys.exit("Le champion n'a pas de tag image dans MLflow")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as sortie:
+              sortie.write(f"IMAGE={image}\n")
+          print("Image du champion :", image)
+          PY
+
+      - name: 6. Noter la tentative (begin, seulement sur une alerte)
         if: ${{ inputs.monitoring_plan != '' }}
         run: python -m training.monitoring_retraining begin --family cnn --plan "$MONITORING_PLAN"
 
-      - name: Entraîner le challenger CNN
+      - name: 7. Entraîner sur Lightning
         run: |
-          python -m training.cnn.train_cnn \
-            --gtzan "$GTZAN" \
-            --production "$PRODUCTION" \
-            --shared-manifest "$SHARED_MANIFEST"
+          export MANIFEST_KEY="${MANIFEST#s3://*/}"
+          echo "Image : $IMAGE"
+          echo "Manifeste : $MANIFEST_KEY"
+          python training/cnn/lancer_lightning.py --vrai
 
-      - name: Confirmer le traitement des alertes CNN
+      - name: 8. Noter que l'alerte est traitée (complete, seulement sur une alerte)
         if: ${{ inputs.monitoring_plan != '' }}
         run: python -m training.monitoring_retraining complete --family cnn --plan "$MONITORING_PLAN"
