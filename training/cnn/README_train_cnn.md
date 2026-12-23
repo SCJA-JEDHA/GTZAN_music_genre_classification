@@ -82,10 +82,10 @@ mêmes entrées GTZAN et production.
 
 ## Limites
 
-- Le workflow `.github/workflows/retrain_cnn_at_update.yml` se déclenche sur un
-  push modifiant `train_cnn.py` et peut être lancé à la main. Son comportement
-  n'a pas encore été validé sur GitHub, et `training/README.md` dit que le CNN
-  n'est pas lancé automatiquement : voir le guide de reprise ci-dessous.
+- L'orchestrateur `.github/workflows/orchestrate_retraining.yml` appelle
+  `retrain_cnn_at_update.yml` sur CPU GitHub après un changement CNN, une
+  sélection manuelle ou une alerte MLflow pertinente. Le lancement sur Lightning
+  AI n'est pas encore intégré ; valider le workflow sur GitHub avant usage.
 - Les métriques ne sont comparables que si le manifeste commun et les
   catalogues sont identiques.
 - Les images doivent avoir été vérifiées dans le catalogue : la validation

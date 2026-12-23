@@ -1,22 +1,27 @@
 name: Réentraînement SVM mixte
 
 on:
-  workflow_dispatch:
-  push:
-    branches: [main, dev, record_music_prod]
-    paths:
-      - 'training/svm/train_model_features.py'
+  workflow_call:
+    inputs:
+      gtzan:
+        required: true
+        type: string
+      production:
+        required: true
+        type: string
+      manifest:
+        required: true
+        type: string
+      monitoring_plan:
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
-# Même groupe que le CNN : les deux workflows lisent et écrivent le même manifeste de partitions
-concurrency:
-  group: musicai-mixed-training
-  cancel-in-progress: false
-
 jobs:
-  train:
+  retrain_svm:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -25,6 +30,10 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || 'eu-west-3' }}
       MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+      GTZAN: ${{ inputs.gtzan }}
+      PRODUCTION: ${{ inputs.production }}
+      SHARED_MANIFEST: ${{ inputs.manifest }}
+      MONITORING_PLAN: ${{ inputs.monitoring_plan }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,81 +53,6 @@ jobs:
       - name: Tester le SVM mixte
         run: python -m pytest tests/test_train_model_features.py -q --rootdir=. --timeout=600
 
-      - name: Figer le dernier instantané de production
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          import re
-          import uuid
-          from pathlib import Path
-
-          import boto3
-
-          bucket = os.environ["AWS_BUCKET"]
-          if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket):
-              raise ValueError("La variable GitHub AWS_BUCKET doit contenir un nom de bucket S3 valide")
-          if not os.environ["MLFLOW_TRACKING_URI"]:
-              raise ValueError("Le secret MLFLOW_TRACKING_URI est requis")
-          response = boto3.client("s3").get_object(Bucket=bucket, Key="MUSIC_PROD/latest.json")
-          snapshot = json.loads(response["Body"].read())
-          snapshot_id = str(uuid.UUID(snapshot["snapshot_id"]))
-          features = f"MUSIC_PROD/features/catalogs/{snapshot_id}.csv"
-          images = f"MUSIC_PROD/images/catalogs/{snapshot_id}.csv"
-          if snapshot["features"] != features or snapshot["images"] != images:
-              raise ValueError("Les catalogues ne correspondent pas à l'instantané de production")
-          root = f"s3://{bucket}"
-          gtzan_base = f"{root}/music-database/gtzan-dataset-music-genre-classification/Data"
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
-              output.write(f"GTZAN_BASE={gtzan_base}\n")
-              output.write(f"PRODUCTION_FEATURES={root}/{features}\n")
-              output.write(f"PRODUCTION_IMAGES={root}/{images}\n")
-          Path(os.environ["RUNNER_TEMP"], "production_snapshot.json").write_text(
-              json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8"
-          )
-          print(f"Instantané de production : {snapshot_id}")
-          PY
-
-      - name: Préparer les partitions communes
-        run: |
-          python - <<'PY'
-          import os
-          import boto3
-          from botocore.exceptions import ClientError
-          try:
-              body = boto3.client("s3").get_object(Bucket=os.environ["AWS_BUCKET"], Key="MUSIC_PROD/partitions/latest.json")["Body"].read()
-          except ClientError as exc:
-              if exc.response["Error"]["Code"] not in {"NoSuchKey", "404", "NotFound"}:
-                  raise
-              print("Aucun manifeste précédent : partitions reconstruites depuis les entraînements initiaux")
-          else:
-              with open(os.path.join(os.environ["RUNNER_TEMP"], "previous_partitions.json"), "wb") as output:
-                  output.write(body)
-          PY
-          if [ ! -f "$RUNNER_TEMP/previous_partitions.json" ]; then
-            python -m training.legacy_split --gtzan "$GTZAN_BASE/features_30_sec.csv" \
-              --output "$RUNNER_TEMP/previous_partitions.json"
-          fi
-          previous=(--previous-manifest "$RUNNER_TEMP/previous_partitions.json")
-          python -m training.prepare_shared_dataset \
-            --gtzan "$GTZAN_BASE/features_30_sec.csv" \
-            --gtzan-image-base "$GTZAN_BASE" \
-            --production "$PRODUCTION_FEATURES" \
-            --production-images "$PRODUCTION_IMAGES" \
-            --production-image-base "s3://$AWS_BUCKET" \
-            "${previous[@]}" \
-            --output "$RUNNER_TEMP/partitions.json"
-          aws s3 cp "$RUNNER_TEMP/partitions.json" "s3://$AWS_BUCKET/MUSIC_PROD/partitions/latest.json"
-
-      - name: Conserver l'instantané et les partitions
-        uses: actions/upload-artifact@v4
-        with:
-          name: svm-dataset-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/production_snapshot.json
-            ${{ runner.temp }}/partitions.json
-          if-no-files-found: error
-
       - name: Réveiller le serveur MLflow
         run: |
           for i in $(seq 1 40); do
@@ -130,9 +64,17 @@ jobs:
           echo "Le serveur MLflow ne répond pas"
           exit 1
 
+      - name: Enregistrer la tentative automatique SVM
+        if: ${{ inputs.monitoring_plan != '' }}
+        run: python -m training.monitoring_retraining begin --family svm --plan "$MONITORING_PLAN"
+
       - name: Entraîner le challenger SVM
         run: |
           python -m training.svm.train_model_features \
-            --gtzan "$GTZAN_BASE/features_30_sec.csv" \
-            --production "$PRODUCTION_FEATURES" \
-            --shared-manifest "$RUNNER_TEMP/partitions.json"
+            --gtzan "$GTZAN" \
+            --production "$PRODUCTION" \
+            --shared-manifest "$SHARED_MANIFEST"
+
+      - name: Confirmer le traitement des alertes SVM
+        if: ${{ inputs.monitoring_plan != '' }}
+        run: python -m training.monitoring_retraining complete --family svm --plan "$MONITORING_PLAN"

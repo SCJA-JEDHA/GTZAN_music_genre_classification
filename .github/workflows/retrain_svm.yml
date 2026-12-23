@@ -2,16 +2,12 @@ name: Réentraînement SVM mixte
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main, dev, record_music_prod]
-    paths:
-      - 'training/svm/train_model_features.py'
 
 permissions:
   contents: read
 
 concurrency:
-  group: musicai-mixed-svm-training
+  group: musicai-mixed-training
   cancel-in-progress: false
 
 jobs:

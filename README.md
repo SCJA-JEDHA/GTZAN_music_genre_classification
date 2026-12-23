@@ -64,8 +64,8 @@ flowchart TD
    L'ETL Airflow publie un catalogue versionné que le frontend peut relire.
 3. **Monitoring.** Un DAG Airflow compare le catalogue publié à GTZAN et
    examine l'accord des prédictions avec les genres validés. Les métriques
-   et rapports sont enregistrés dans MLflow et S3 ; une alerte ne déclenche
-   pas automatiquement de réentraînement.
+   et rapports sont enregistrés dans MLflow et S3 ; l'orchestrateur GitHub
+   peut consulter les alertes MLflow pour lancer un réentraînement.
 4. **Données d'entraînement et modèles.** L'ETL `MUSIC_PROD` prévoit des
    contrôles de doublons et un catalogue distinct de celui d'écoute. Il est
    **expérimental et désactivé par défaut**. Les scripts mixtes préparent un
@@ -105,9 +105,10 @@ docs/					 Documentation, images
 Les workflows GitHub Actions valident les composants ; la publication du
 frontend, de l'API SVM et de MLflow sur Hugging Face est manuelle. Le workflow
 `train_model.yml` entraîne le SVM sur GTZAN seul et peut promouvoir un modèle si
-l'option est choisie ; les entraînements mixtes passent par `retrain_svm_at_update`
-et `retrain_cnn_at_update`, la comparaison et la promotion validée par
-`validate_challengers`. Le déploiement de l'API CNN n'est pas automatisé. Voir le [guide des workflows](.github/workflows/readme_github_actions.md).
+l'option est choisie ; les entraînements mixtes passent par `orchestrate_retraining`,
+qui appelle les workflows SVM et CNN. La comparaison et la promotion validée
+passent par `validate_challengers`. Le déploiement de l'API CNN n'est pas
+automatisé. Voir le [guide des workflows](.github/workflows/readme_github_actions.md).
 
 # Déploiement de la solution complete
 
@@ -121,7 +122,7 @@ la main. Détail des workflows : [guide GitHub Actions](.github/workflows/readme
 | API CNN                                 | Docker (`apps/api_predict_cnn`, port 8000) | Manuel : pas de workflow                                | [API_music_predict_image.py](apps/api_predict_cnn/API_music_predict_image.py) |
 | Frontend Streamlit                      | Space Hugging Face                           | Workflow `frontend_streamlit.yml`, `confirm_deploy` | [apps/frontend](apps/frontend/README.md)                                      |
 | Airflow (ETL, monitoring, rapport)      | Docker Compose local                         | `docker compose up --no-build -d`                     | [infrastructure/airflow](infrastructure/airflow/README.md)                    |
-| Réentraînement, validation, promotion | GitHub Actions                               | Lancement manuel                                        | [guide GitHub Actions](.github/workflows/readme_github_actions.md)            |
+| Réentraînement, validation, promotion | GitHub Actions                               | Réentraînement automatique ou manuel ; validation et promotion manuelles | [guide GitHub Actions](.github/workflows/readme_github_actions.md)            |
 
 ## Ordre de mise en place
 
@@ -185,7 +186,7 @@ créés en pause : les activer dans l'interface.
 
 1. Airflow : consulter le rapport `03_retraining_dataset_report_musicAI` et le
    monitoring.
-2. GitHub Actions : lancer `retrain_svm_at_update` et `retrain_cnn_at_update`
+2. GitHub Actions : lancer `orchestrate_retraining` avec `svm`, `cnn` ou `both`
    (partitions stables, alias `challenger`).
 3. GitHub Actions : lancer `validate_challengers` ; avec `promote`, un
    relecteur approuve, puis l'alias de production est déplacé et l'ancien
@@ -195,12 +196,12 @@ créés en pause : les activer dans l'interface.
 
 ## Réentraînement SVM et CNN
 
-Les workflows `retrain_svm_at_update` et `retrain_cnn_at_update` automatisent
-la préparation des partitions et l'entraînement. Le réentraînement mixte
+Le workflow `orchestrate_retraining` prépare les partitions et appelle les
+entraînements SVM et CNN. Le réentraînement mixte
 GTZAN + morceaux utilisateur reste aussi réalisable à la main, en local :
 
 1. **Examiner le monitoring et les données.** Une alerte Airflow peut aider à
-   décider d'un réentraînement, mais ne le déclenche pas. Vérifier les labels,
+   déclencher un réentraînement via l'orchestrateur GitHub. Vérifier les labels,
    les doublons et les droits d'accès. Le catalogue d'écoute `MUSIC_USER` n'est
    pas le catalogue d'entraînement `MUSIC_PROD` ; l'ETL qui alimente ce dernier
    est encore expérimental et désactivé par défaut.

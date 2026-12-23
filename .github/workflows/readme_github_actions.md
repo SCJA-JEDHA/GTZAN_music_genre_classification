@@ -25,18 +25,59 @@ caches Python et artefacts MLflow.
 | [mlflow_server.yml](mlflow_server.yml) | `infrastructure/mlflow` | Manuelle, `HF_MLFLOW_SPACE_REPO` |
 | [airflow.yml](airflow.yml) | `infrastructure/airflow` | Aucune |
 | [train_model.yml](train_model.yml) | `training/svm` | Entrainement manuel, pas de publication de Space |
-| [retrain_svm_at_update.yml](retrain_svm_at_update.yml) | `training/svm/train_model_features.py` | Reentrainement SVM mixte (GTZAN + production), challenger MLflow, pas de promotion |
-| [retrain_cnn_at_update.yml](retrain_cnn_at_update.yml) | `training/cnn/train_cnn.py` | Reentrainement CNN mixte (images harmonique/percussive), challenger MLflow, pas de promotion |
+| [orchestrate_retraining.yml](orchestrate_retraining.yml) | Code SVM/CNN, lancement manuel ou alertes MLflow | Preparation commune puis appel des workflows SVM et/ou CNN, sans promotion |
+| [retrain_svm_at_update.yml](retrain_svm_at_update.yml) | Appele par l'orchestrateur | Reentrainement SVM mixte et challenger MLflow |
+| [retrain_cnn_at_update.yml](retrain_cnn_at_update.yml) | Appele par l'orchestrateur | Reentrainement CNN mixte sur CPU et challenger MLflow |
 | [validate_challengers.yml](validate_challengers.yml) | `training/validate_challenger.py`, `training/promote_validated.py` | Compare les alias `@challenger` aux modeles de production ; promotion optionnelle apres approbation |
 
-Les deux workflows de reentrainement se lancent a la main (**Run workflow**,
-en choisissant la branche `record_music_prod`) ou par push sur `main`, `dev` ou
-`record_music_prod` modifiant leur script. Ils utilisent le secret
+L'orchestrateur se lance a la main (**Run workflow**, choix `svm`, `cnn` ou
+`both`), par push sur `main`, `dev` ou `record_music_prod` modifiant le code
+concerne, ou toutes les 15 minutes pour consulter MLflow. Il utilise le secret
 `MLFLOW_TRACKING_URI`, les secrets AWS et la variable `AWS_BUCKET`
-(`AWS_DEFAULT_REGION` optionnelle, `eu-west-3` par defaut). Etapes communes :
-tests, instantane `MUSIC_PROD/latest.json`, partitions, artefact
-(`svm-dataset-*` ou `cnn-dataset-*`), reveil du serveur MLflow, entrainement.
+(`AWS_DEFAULT_REGION` optionnelle, `eu-west-3` par defaut). Il fige
+`MUSIC_PROD/latest.json` et les partitions une seule fois, puis les transmet
+aux modeles selectionnes. L'artefact s'appelle `shared-dataset-*`.
 Delais : 120 min pour le SVM, 240 min pour le CNN (CPU).
+
+### Alertes du monitoring
+
+Toutes les 15 minutes, le workflow consulte les runs termines de l'experience
+MLflow `music_monitoring` avec `trigger_source=airflow_monitoring` :
+
+- `data_status=alert` selectionne SVM et CNN ;
+- `svm_status=alert` selectionne SVM ; `cnn_status=alert` selectionne CNN.
+
+Les alertes sont combinees sans entrainement en double pour un meme modele.
+Les statuts `ok` et `skipped` ne declenchent rien. Attention : les alertes
+SVM/CNN mesurent l'accord entre predictions et genre utilisateur, pas une
+comparaison de performance dans le temps. Une alerte lance un challenger,
+pas sa promotion ; verifier les labels et le catalogue d'entrainement.
+
+Lors de la premiere consultation, une date d'activation est enregistree :
+seuls les runs MLflow demarres a partir de cette date sont examines.
+Les runs anterieurs ne sont pas rejoues. Le suivi est conserve sous
+`MUSIC_USER/monitoring/retraining/` dans S3 : activation, plans propres a
+chaque run GitHub et etat par modele. Ne pas supprimer ces fichiers. Les
+identifiants AWS ont besoin d'acces en lecture/ecriture a ce prefixe.
+
+Une tentative automatique par modele est autorisee toutes les 24 heures,
+meme si l'entrainement echoue. Les alertes en attente sont regroupees et
+reessayees apres ce delai ; un modele ayant reussi n'est pas rejoue pour les
+memes runs. Les echecs avant le debut de l'entrainement sont reessayes au
+prochain controle. La limite ne s'applique pas aux lancements manuels ou aux
+pushes. Si la confirmation S3 echoue apres un entrainement reussi, une
+nouvelle tentative est possible apres 24 heures : ce n'est pas une garantie
+exactement une fois. Le groupe de concurrence serialise les executions dans
+ce depot, mais GitHub peut remplacer une execution en attente ; ne pas utiliser
+un second depot ou un autre ecrivain pour ce suivi sans verrou distribue.
+En particulier, un cron peut remplacer un push en attente : surveiller les
+executions annulees et relancer manuellement le modele si necessaire.
+
+GitHub execute le cron sur la **branche par defaut** uniquement : le workflow
+et ses scripts doivent y etre presents. Il faut configurer `MLFLOW_TRACKING_URI`
+vers le meme serveur que celui utilise par Airflow, et laisser le bucket et
+MLflow accessibles. Le polling peut etre retarde par GitHub. Le CNN tourne
+encore sur CPU GitHub ; Lightning AI et GHCR ne sont pas integres.
 
 Configurer `HF_TOKEN`, `HF_USERNAME` et le depot cible dans GitHub Secrets.
 La verification de sante MLflow exige aussi la variable `MLFLOW_URI`.
@@ -44,11 +85,11 @@ Les secrets applicatifs restent dans les settings du Space, jamais dans l'image.
 
 ## Reentrainement SVM et CNN : strategie de partitions train / validation / test
 
-Le workflow [retrain_svm_at_update.yml](retrain_svm_at_update.yml) et son jumeau
-[retrain_cnn_at_update.yml](retrain_cnn_at_update.yml) preparent un manifeste de
-partitions commun au SVM et au CNN (`training/prepare_shared_dataset.py`).
-Les deux partagent le meme groupe de concurrence (`musicai-mixed-training`) :
-ils s'executent l'un apres l'autre et ne s'ecrasent pas le manifeste. Le CNN
+L'[orchestrateur](orchestrate_retraining.yml) prepare un manifeste de partitions
+commun au SVM et au CNN (`training/prepare_shared_dataset.py`). Il partage
+le groupe de concurrence `musicai-mixed-training` avec la validation et l'ancien
+workflow SVM manuel. Les deux modeles selectionnes peuvent ensuite s'executer
+en parallele avec le meme manifeste fige. Le CNN
 s'entraine sur CPU (torch CPU) et enregistre un challenger MLflow, sans promotion.
 Objectif : **aucune fuite de donnees** entre deux entrainements, pour que les
 scores d'un challenger restent comparables a ceux du champion.
@@ -73,7 +114,8 @@ Regles :
    (`inherited` ou `new`), avec les hash des images. Le manifeste et
    l'instantane de production sont conserves en artefact du run.
 
-Persistance : le manifeste est lu puis republie dans
+Persistance : le manifeste est lu puis publie sous une cle propre au run
+`MUSIC_PROD/partitions/runs/<run_id>-<run_attempt>.json` ainsi que dans
 `MUSIC_PROD/partitions/latest.json` (bucket `AWS_BUCKET`). Il est publie avant
 l'entrainement : meme si le run echoue, le test reste verrouille. Ne pas
 supprimer ce fichier, sauf pour repartir d'un nouveau jeu de test volontairement.
