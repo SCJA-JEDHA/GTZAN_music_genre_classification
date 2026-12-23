@@ -6,19 +6,47 @@ import tempfile
 from datetime import datetime, timezone
 
 import boto3
+import numpy as np
 import pandas as pd
 from airflow import DAG
 from airflow.operators.empty import EmptyOperator
 from airflow.operators.python import PythonOperator, BranchPythonOperator, ShortCircuitOperator
 from botocore.exceptions import ClientError
 from musicai_catalog import (
-    FEATURE_COLUMNS, MUSIC_DATABASE_PREFIX, USER_CATALOG_LATEST_KEY, collect_user_catalog_features,
+    LIST_GENRES, MUSIC_DATABASE_PREFIX, SPECTRO_USER_PREFIX, USER_CATALOG_LATEST_KEY,
+    collect_user_catalog_features,
 )
 from musicai_run_checkpoint import read_checkpoint, write_checkpoint
 
 
 S3_BUCKET = os.getenv("AWS_BUCKET")
 REFERENCE_CSV_PATH = MUSIC_DATABASE_PREFIX + "features_30_sec.csv"
+
+# Features suivies pour le drift (le reste est volontairement désactivé)
+FEATURE_COLUMNS = [
+    "chroma_stft_mean", "chroma_stft_var",
+    "rms_mean", "rms_var",
+    "spectral_centroid_mean", "spectral_centroid_var",
+    # "spectral_bandwidth_mean", "spectral_bandwidth_var",
+    # "rolloff_mean", "rolloff_var",
+    # "zero_crossing_rate_mean", "zero_crossing_rate_var",
+    "harmony_mean", "harmony_var",
+    # "perceptr_mean", "perceptr_var",
+    "tempo",
+    "mfcc1_mean", "mfcc1_var",
+    "mfcc2_mean", "mfcc2_var",
+    "mfcc3_mean", "mfcc3_var",
+    "mfcc4_mean", "mfcc4_var",
+    "mfcc5_mean", "mfcc5_var",
+    # "mfcc6_mean", "mfcc6_var", "mfcc7_mean", "mfcc7_var",
+    # "mfcc8_mean", "mfcc8_var", "mfcc9_mean", "mfcc9_var",
+    # "mfcc10_mean", "mfcc10_var", "mfcc11_mean", "mfcc11_var",
+    # "mfcc12_mean", "mfcc12_var", "mfcc13_mean", "mfcc13_var",
+    # "mfcc14_mean", "mfcc14_var", "mfcc15_mean", "mfcc15_var",
+    # "mfcc16_mean", "mfcc16_var", "mfcc17_mean", "mfcc17_var",
+    # "mfcc18_mean", "mfcc18_var", "mfcc19_mean", "mfcc19_var",
+    # "mfcc20_mean", "mfcc20_var",
+]
 
 
 OUTPUT_MONITORING = "MUSIC_USER/monitoring"
@@ -28,6 +56,10 @@ MIN_CURRENT_ROWS = 25
 N_LAST_ROWS = 100
 DATA_DRIFT_THRESHOLD = 0.50
 MODEL_AGREEMENT_THRESHOLD = 0.80
+PREDICTION_DRIFT_P_VALUE = 0.01
+SPECTROGRAM_BANDS = 8
+CNN_REFERENCE_STEP = 10  # 1 spectrogramme GTZAN sur 10 par genre
+CNN_REFERENCE_KEY = f"{OUTPUT_MONITORING}/cnn_reference_descriptors.csv"
 
 
 def _published_snapshot(s3):
@@ -80,24 +112,13 @@ def _load_recent_batches(s3):
     )
 
 
-def _run_drift_check(s3, current, report_path):
-    if current.empty:
-        return {"status": "skipped", "n_current": 0}
-    missing = [column for column in FEATURE_COLUMNS if column not in current.columns]
-    if missing:
-        raise ValueError(f"Colonnes GTZAN manquantes dans le catalogue publié : {missing}")
-    current_df = current[FEATURE_COLUMNS].apply(pd.to_numeric, errors="coerce").dropna()
-    if len(current_df) < MIN_CURRENT_ROWS:
-        return {"status": "skipped", "n_current": len(current_df)}
-
+def _evidently_drift(reference_df, current_df, columns, report_path, s3, report_name):
     from evidently import DataDefinition, Dataset, Report
     from evidently.presets import DataDriftPreset
 
-    obj = s3.get_object(Bucket=S3_BUCKET, Key=REFERENCE_CSV_PATH)
-    reference_df = pd.read_csv(io.BytesIO(obj["Body"].read()))[FEATURE_COLUMNS]
-    schema = DataDefinition(numerical_columns=FEATURE_COLUMNS)
-    reference = Dataset.from_pandas(reference_df, data_definition=schema)
-    recent = Dataset.from_pandas(current_df, data_definition=schema)
+    schema = DataDefinition(numerical_columns=list(columns))
+    reference = Dataset.from_pandas(reference_df[columns], data_definition=schema)
+    recent = Dataset.from_pandas(current_df[columns], data_definition=schema)
     snapshot = Report([DataDriftPreset()]).run(recent, reference)
     metrics = snapshot.dict()["metrics"]
     drift_metric = next(
@@ -111,7 +132,7 @@ def _run_drift_check(s3, current, report_path):
 
     snapshot.save_html(report_path)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-    report_key = f"{OUTPUT_MONITORING}/reports/drift_{timestamp}.html"
+    report_key = f"{OUTPUT_MONITORING}/reports/{report_name}_{timestamp}.html"
     s3.upload_file(report_path, S3_BUCKET, report_key)
     return {
         "status": "alert" if share >= DATA_DRIFT_THRESHOLD else "ok",
@@ -121,6 +142,110 @@ def _run_drift_check(s3, current, report_path):
         "report_path": report_path,
         "report_key": report_key,
     }
+
+
+def _run_drift_check(s3, current, report_path):
+    if current.empty:
+        return {"status": "skipped", "n_current": 0}
+    missing = [column for column in FEATURE_COLUMNS if column not in current.columns]
+    if missing:
+        raise ValueError(f"Colonnes GTZAN manquantes dans le catalogue publié : {missing}")
+    current_df = current[FEATURE_COLUMNS].apply(pd.to_numeric, errors="coerce").dropna()
+    if len(current_df) < MIN_CURRENT_ROWS:
+        return {"status": "skipped", "n_current": len(current_df)}
+
+    obj = s3.get_object(Bucket=S3_BUCKET, Key=REFERENCE_CSV_PATH)
+    reference_df = pd.read_csv(io.BytesIO(obj["Body"].read()))[FEATURE_COLUMNS]
+    return _evidently_drift(reference_df, current_df, FEATURE_COLUMNS, report_path, s3, "drift")
+
+
+def _cnn_prediction_drift(current):
+    """Test du χ² des classes prédites par le CNN contre la répartition uniforme de GTZAN."""
+    if current.empty or "genre_pred_CNN" not in current.columns:
+        return {"status": "skipped", "n_current": 0}
+    predicted = current["genre_pred_CNN"].dropna().astype(str).str.strip().str.casefold()
+    predicted = predicted[predicted.isin(LIST_GENRES)]
+    count = len(predicted)
+    if count < MIN_CURRENT_ROWS:
+        return {"status": "skipped", "n_current": count}
+    from scipy.stats import chisquare
+
+    observed = predicted.value_counts().reindex(LIST_GENRES, fill_value=0).to_numpy()
+    statistic, p_value = chisquare(observed)
+    return {
+        "status": "alert" if p_value < PREDICTION_DRIFT_P_VALUE else "ok",
+        "n_current": count,
+        "chi2": float(statistic),
+        "p_value": float(p_value),
+    }
+
+
+def _spectrogram_descriptors(content, prefix):
+    from PIL import Image
+
+    with Image.open(io.BytesIO(content)) as image:
+        pixels = np.asarray(image.convert("L"), dtype=np.float32) / 255.0
+    values = {f"{prefix}_mean": float(pixels.mean()), f"{prefix}_std": float(pixels.std())}
+    for index, band in enumerate(np.array_split(pixels, SPECTROGRAM_BANDS, axis=0)):
+        values[f"{prefix}_band{index}"] = float(band.mean())
+    return values
+
+
+def _descriptors_from_keys(s3, harmo_key, percu_key):
+    values = {}
+    for prefix, key in (("harmo", harmo_key), ("percu", percu_key)):
+        try:
+            content = s3.get_object(Bucket=S3_BUCKET, Key=key)["Body"].read()
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] in ("404", "NoSuchKey"):
+                return None
+            raise
+        values.update(_spectrogram_descriptors(content, prefix))
+    return values
+
+
+def _reference_spectrogram_descriptors(s3):
+    """Descripteurs d'un échantillon GTZAN, calculés une fois puis mis en cache sur S3."""
+    try:
+        return pd.read_csv(io.BytesIO(s3.get_object(Bucket=S3_BUCKET, Key=CNN_REFERENCE_KEY)["Body"].read()))
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] not in ("404", "NoSuchKey"):
+            raise
+    rows = []
+    for label in LIST_GENRES:
+        for number in range(0, 100, CNN_REFERENCE_STEP):
+            name = f"{label}{number:05d}.png"
+            values = _descriptors_from_keys(
+                s3,
+                f"{MUSIC_DATABASE_PREFIX}img_harmo/{label}/{name}",
+                f"{MUSIC_DATABASE_PREFIX}img_percu/{label}/{name}",
+            )
+            if values is not None:
+                rows.append(values)
+    reference = pd.DataFrame(rows)
+    if len(reference) < MIN_CURRENT_ROWS:
+        raise ValueError("Échantillon de spectrogrammes GTZAN de référence insuffisant")
+    s3.put_object(Bucket=S3_BUCKET, Key=CNN_REFERENCE_KEY, Body=reference.to_csv(index=False).encode("utf-8"))
+    return reference
+
+
+def _cnn_input_drift(s3, current, report_path):
+    """Drift des spectrogrammes de production via des statistiques simples (moyenne, écart-type, énergie par bande)."""
+    if current.empty or "track_id" not in current.columns:
+        return {"status": "skipped", "n_current": 0}
+    rows = []
+    for track_id in current["track_id"].dropna().astype(str):
+        values = _descriptors_from_keys(
+            s3, f"{SPECTRO_USER_PREFIX}{track_id}_harmo.png", f"{SPECTRO_USER_PREFIX}{track_id}_percu.png",
+        )
+        if values is not None:
+            rows.append(values)
+    current_df = pd.DataFrame(rows)
+    if len(current_df) < MIN_CURRENT_ROWS:
+        return {"status": "skipped", "n_current": len(current_df)}
+    reference_df = _reference_spectrogram_descriptors(s3)
+    columns = list(current_df.columns)
+    return _evidently_drift(reference_df, current_df, columns, report_path, s3, "cnn_input_drift")
 
 
 def _model_agreement(current, prediction_column):
@@ -154,7 +279,7 @@ def _log_to_mlflow(results):
         for name, result in results.items():
             mlflow.set_tag(f"{name}_status", result["status"])
             mlflow.log_metric(f"{name}_n_current", result["n_current"])
-            for key in ("drifted_columns", "drift_share", "agreement"):
+            for key in ("drifted_columns", "drift_share", "agreement", "chi2", "p_value"):
                 if key in result:
                     mlflow.log_metric(f"{name}_{key}", result[key])
             if "report_key" in result:
@@ -181,6 +306,8 @@ def _monitoring_drift_and_decide(**context):
             "data": _run_drift_check(s3, current, os.path.join(report_dir, "drift_report.html")),
             "svm": _model_agreement(current, "genre_pred_feat"),
             "cnn": _model_agreement(current, "genre_pred_CNN"),
+            "cnn_prediction_drift": _cnn_prediction_drift(current),
+            "cnn_input_drift": _cnn_input_drift(s3, current, os.path.join(report_dir, "cnn_input_drift_report.html")),
         }
         for name, result in results.items():
             print(f"Monitoring {name}: {result}")
