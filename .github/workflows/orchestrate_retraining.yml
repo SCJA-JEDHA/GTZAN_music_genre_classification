@@ -24,6 +24,7 @@ on:
 
 permissions:
   contents: read
+  packages: write
 
 concurrency:
   group: musicai-mixed-training
