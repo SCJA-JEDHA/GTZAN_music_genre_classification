@@ -1,0 +1,4 @@
+{$AIRFLOW_DOMAIN} {
+	encode gzip
+	reverse_proxy airflow-webserver:8080
+}
