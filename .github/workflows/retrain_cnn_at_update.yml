@@ -161,7 +161,7 @@ jobs:
           export MANIFEST_KEY="${MANIFEST#s3://*/}"
           echo "Image : $IMAGE"
           echo "Manifeste : $MANIFEST_KEY"
-          python scripts/launch_lightning.py --challenger
+          python -u scripts/launch_lightning.py --challenger
 
       - name: 8. Noter que l'alerte est traitée (complete, seulement sur une alerte)
         if: ${{ inputs.monitoring_plan != '' }}
