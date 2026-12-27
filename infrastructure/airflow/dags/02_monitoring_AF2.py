@@ -334,7 +334,7 @@ default_args = {
 with DAG(
     dag_id="02_monitoring_drift_musicAI_cyril",
     default_args=default_args,
-    schedule="*/5 * * * *",
+    schedule="*/60 * * * *",
     start_date=datetime(2026, 7, 19),
     catchup=False,
     max_active_runs=1,
@@ -351,12 +351,9 @@ with DAG(
     
     alert = PythonOperator(task_id="alert", python_callable=_alert)
         
-    
     no_action = PythonOperator(
         task_id = "no_action",python_callable = _no_action)
     
     end = EmptyOperator(task_id="end", trigger_rule="none_failed_min_one_success")
-
-    
 
     start >> check >> monitoring_drift_and_decide >> [alert, no_action] >> end
