@@ -1,5 +1,4 @@
 # Classe du modèle CNN pour la classification des genres musicaux
-"""Architecture du CNN champion : 4 blocs de convolution."""
 import torch
 from torch import nn
 
