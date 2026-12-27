@@ -11,10 +11,12 @@ from botocore.exceptions import ClientError
 
 import musicai_catalog as catalog
 from test_user_catalog import catalogue_inputs
+from test_user_ingestion import _TaskInstance
 
 
 @pytest.fixture
 def monitoring(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.parent / "infrastructure" / "airflow" / "dags"))
     class FakeAirflowObject:
         def __init__(self, *args, **kwargs):
             pass
@@ -34,7 +36,7 @@ def monitoring(monkeypatch):
     empty = types.ModuleType("airflow.operators.empty")
     empty.EmptyOperator = FakeAirflowObject
     python = types.ModuleType("airflow.operators.python")
-    python.PythonOperator = python.BranchPythonOperator = FakeAirflowObject
+    python.PythonOperator = python.BranchPythonOperator = python.ShortCircuitOperator = FakeAirflowObject
     for name, module in (
         ("airflow", airflow), ("airflow.operators", operators),
         ("airflow.operators.empty", empty), ("airflow.operators.python", python),
@@ -46,6 +48,58 @@ def monitoring(monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_monitoring_only_recalculates_changed_snapshots_and_retries(monitoring, s3_mock, monkeypatch):
+    ti = _TaskInstance()
+    assert not monitoring._check_for_updates(ti=ti)
+    first = "a" * 64
+    s3_mock.put_object(
+        Bucket=monitoring.S3_BUCKET, Key=catalog.USER_CATALOG_LATEST_KEY,
+        Body=json.dumps({"snapshot_id": first}),
+    )
+    assert monitoring._check_for_updates(ti=ti)
+    monkeypatch.setattr(monitoring, "_load_recent_batches", lambda s3: pd.DataFrame())
+    monkeypatch.setattr(monitoring, "_run_drift_check", lambda *args: {"status": "skipped", "n_current": 0})
+    monkeypatch.setattr(monitoring, "_model_agreement", lambda *args: {"status": "skipped", "n_current": 0})
+
+    def fail(results):
+        raise RuntimeError("MLflow indisponible")
+
+    monkeypatch.setattr(monitoring, "_log_to_mlflow", fail)
+    with pytest.raises(RuntimeError, match="MLflow indisponible"):
+        monitoring._monitoring_drift_and_decide(ti=ti)
+    assert monitoring._check_for_updates(ti=ti)
+    monkeypatch.setattr(monitoring, "_log_to_mlflow", lambda results: None)
+    assert monitoring._monitoring_drift_and_decide(ti=ti) == "no_action"
+    assert not monitoring._check_for_updates(ti=ti)
+    assert monitoring._check_for_updates(ti=ti, dag_run=types.SimpleNamespace(conf={"force": True}))
+    assert monitoring._monitoring_drift_and_decide(ti=ti) == "no_action"
+
+    s3_mock.put_object(
+        Bucket=monitoring.S3_BUCKET, Key=catalog.USER_CATALOG_LATEST_KEY,
+        Body=json.dumps({"snapshot_id": "b" * 64}),
+    )
+    assert monitoring._check_for_updates(ti=ti)
+
+
+def test_monitoring_retries_if_catalog_changes_during_read(monitoring, s3_mock, monkeypatch):
+    ti = _TaskInstance()
+    def publish(snapshot):
+        s3_mock.put_object(
+            Bucket=monitoring.S3_BUCKET, Key=catalog.USER_CATALOG_LATEST_KEY,
+            Body=json.dumps({"snapshot_id": snapshot}),
+        )
+    publish("a" * 64)
+    assert monitoring._check_for_updates(ti=ti)
+
+    def load(s3):
+        publish("b" * 64)
+        return pd.DataFrame()
+    monkeypatch.setattr(monitoring, "_load_recent_batches", load)
+    with pytest.raises(ValueError, match="changé pendant sa lecture"):
+        monitoring._monitoring_drift_and_decide(ti=ti)
+    assert monitoring._check_for_updates(ti=ti)
 
 
 @pytest.mark.parametrize(

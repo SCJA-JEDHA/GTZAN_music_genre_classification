@@ -19,6 +19,7 @@ OTHER_ID = "22222222-2222-4222-8222-222222222222"
 
 @pytest.fixture
 def etl(monkeypatch, app):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.parent / "infrastructure" / "airflow" / "dags"))
     class FakeAirflowObject:
         def __init__(self, *args, **kwargs):
             pass
@@ -38,7 +39,7 @@ def etl(monkeypatch, app):
     empty = types.ModuleType("airflow.operators.empty")
     empty.EmptyOperator = FakeAirflowObject
     python = types.ModuleType("airflow.operators.python")
-    python.PythonOperator = FakeAirflowObject
+    python.PythonOperator = python.ShortCircuitOperator = FakeAirflowObject
     for name, module in (
         ("airflow", airflow), ("airflow.operators", operators),
         ("airflow.operators.empty", empty), ("airflow.operators.python", python),
@@ -51,6 +52,17 @@ def etl(monkeypatch, app):
     spec.loader.exec_module(module)
     module.PROCESS_SINCE = datetime(1970, 1, 1, tzinfo=timezone.utc)
     return module
+
+
+class _TaskInstance:
+    def __init__(self):
+        self.values = {}
+
+    def xcom_push(self, key, value):
+        self.values[key] = value
+
+    def xcom_pull(self, task_ids, key):
+        return self.values.get(key)
 
 
 @pytest.fixture
@@ -85,6 +97,49 @@ def test_production_etl_receives_airflow_run_id_when_enabled(etl, monkeypatch):
     monkeypatch.setattr(etl.boto3, "client", lambda *args: "s3-client")
     etl._process_production(run_id="run-1")
     assert calls == [("s3-client", "test-bucket", "run-1")]
+
+
+def test_etl_runs_for_committed_music_and_retries_until_success(etl, s3_mock, monkeypatch):
+    monkeypatch.setenv("MUSICAI_PRODUCTION_ETL_ENABLED", "false")
+    ti = _TaskInstance()
+    assert not etl._check_for_updates(ti=ti)
+
+    uncommitted = f"{etl.INPUT_PREFIX_FEATURES}features_track_{TRACK_ID}.csv"
+    s3_mock.put_object(Bucket=etl.S3_BUCKET, Key=uncommitted, Body=b"pending")
+    assert not etl._check_for_updates(ti=ti)
+    s3_mock.put_object(Bucket=etl.S3_BUCKET, Key=f"{etl.COMMIT_PREFIX}{TRACK_ID}.json", Body="{}")
+    assert etl._check_for_updates(ti=ti)
+    assert etl._check_for_updates(ti=ti)
+    etl._mark_execution_success(ti=ti)
+    assert not etl._check_for_updates(ti=ti)
+    assert etl._check_for_updates(ti=ti, dag_run=types.SimpleNamespace(conf={"force": True}))
+    etl._mark_execution_success(ti=ti)
+    assert not etl._check_for_updates(ti=ti)
+
+    s3_mock.put_object(Bucket=etl.S3_BUCKET, Key=uncommitted, Body=b"updated")
+    assert etl._check_for_updates(ti=ti)
+    s3_mock.put_object(Bucket=etl.S3_BUCKET, Key=f"{etl.COMMIT_PREFIX}{OTHER_ID}.json", Body="{}")
+    etl._mark_execution_success(ti=ti)
+    assert etl._check_for_updates(ti=ti)
+
+
+def test_etl_rechecks_when_production_is_enabled_or_reviewed(etl, s3_mock, monkeypatch):
+    from musicai_production_etl import DECISION_PREFIX
+
+    monkeypatch.setenv("MUSICAI_PRODUCTION_ETL_ENABLED", "false")
+    ti = _TaskInstance()
+    s3_mock.put_object(Bucket=etl.S3_BUCKET, Key=f"{etl.COMMIT_PREFIX}{TRACK_ID}.json", Body="{}")
+    assert etl._check_for_updates(ti=ti)
+    etl._mark_execution_success(ti=ti)
+
+    monkeypatch.setenv("MUSICAI_PRODUCTION_ETL_ENABLED", "true")
+    assert etl._check_for_updates(ti=ti)
+    etl._mark_execution_success(ti=ti)
+    assert not etl._check_for_updates(ti=ti)
+    s3_mock.put_object(Bucket=etl.S3_BUCKET, Key=f"{DECISION_PREFIX}{TRACK_ID}.json", Body='{"decision":"duplicate"}')
+    assert etl._check_for_updates(ti=ti)
+    etl._mark_execution_success(ti=ti)
+    assert not etl._check_for_updates(ti=ti)
 
 
 def test_audio_requires_45_seconds_after_trim(app, monkeypatch, tmp_path):

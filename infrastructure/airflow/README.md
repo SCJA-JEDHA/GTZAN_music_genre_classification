@@ -204,8 +204,21 @@ de montage local ; il est ignoré par Git, la source reste dans le frontend.
 Le graphe ETL devient :
 
 ```text
-start -> [concat_features, concat_spectro] -> publish_catalog -> process_production -> end
+start -> check_for_updates -> [concat_features, concat_spectro] -> publish_catalog
+      -> process_production -> mark_execution_success -> end
 ```
+
+Le DAG vérifie S3 toutes les cinq minutes, mais ignore les traitements si les
+entrées validées sont inchangées depuis le dernier succès. Les nouveaux
+marqueurs, les modifications des fichiers validés, l'activation de l'ETL de
+production et les décisions de revue relancent le traitement. Un échec est
+réessayé, même sans nouvelle musique. Les états sont enregistrés sous
+`MUSIC_USER/etl/last_execution.json` ; le rôle S3 du worker doit pouvoir lire
+et écrire cette clé, et lister les préfixes des entrées et des revues.
+La première exécution après installation de ce mécanisme traite les entrées
+existantes. Les objets envoyés sans marqueur de validation ne déclenchent pas
+l'ETL. Pour forcer exceptionnellement un traitement, lancer le DAG manuellement
+avec la configuration JSON `{"force": true}`.
 
 `publish_catalog` valide et publie les morceaux identifiés par `track_id`
 dans `MUSIC_USER/catalog/snapshots/<sha256>/{features,spectro}.csv`, puis écrit
@@ -389,7 +402,8 @@ Le DAG de monitoring lit le dernier snapshot publié, après validation du
 manifeste, de l'intégrité et des identifiants. Il sélectionne les 100 dernières
 versions par date ETL UTC, puis compare les distributions numériques à GTZAN
 avec Evidently 0.7.21. En cas de date absente ou invalide, il échoue explicitement.
-Sans snapshot ou sans morceaux publiés, les contrôles sont `skipped`.
+Sans snapshot publié, le monitoring ne se lance pas ; sans morceaux publiés,
+les contrôles sont `skipped`.
 Les reprises historiques publiées sont incluses et portent leur date de
 reprise ETL, pas nécessairement leur date d'enregistrement d'origine.
 Les anciennes lignes sans UUID sont exclues, sans suppression des CSV bruts.
@@ -408,18 +422,21 @@ Les statuts et métriques sont enregistrés dans l'expérience MLflow
 Une alerte apparaît dans les logs Airflow et dans MLflow : aucune notification
 externe ni aucun entraînement ou promotion automatique ne sont lancés.
 Les deux DAGs sont encore planifiés indépendamment toutes les cinq minutes :
-le monitoring peut donc lire le dernier catalogue ETL disponible.
+le monitoring peut donc lire le dernier catalogue ETL disponible. Il ignore
+le calcul et ne crée pas de run MLflow si le snapshot est inchangé depuis
+son dernier succès. Un échec est réessayé ; le suivi est enregistré sous
+`MUSIC_USER/monitoring/last_execution.json`, accessible en lecture et écriture
+par le worker. Le premier snapshot rencontré est évalué et une exécution
+manuelle avec `{"force": true}` permet de le réévaluer.
 
-L'automatisation prévue n'est pas encore implémentée : un workflow GitHub
-consulterait les alertes, déclencherait le SVM sur GitHub Actions et le CNN sur
-une EC2 temporaire, au maximum une fois par modèle toutes les 24 heures.
-Une dérive des données concernerait les deux modèles ; une dérive de modèle
-concernerait uniquement le modèle correspondant. Les données d'entraînement
-devraient combiner GTZAN et les morceaux utilisateur validés ; la promotion
-resterait manuelle. La région envisagée est `eu-west-3` avec GPU ; le type
-d'instance, le budget et la durée maximale restent à définir et devront être
-des paramètres obligatoires avant activation. L'ancien DAG EC2 dans
-`backup_dags/` est une démonstration, pas un pipeline CNN prêt à être lancé.
+Le workflow GitHub `orchestrate_retraining.yml` consulte les tags MLflow toutes
+les 15 minutes : une alerte de données sélectionne les deux modèles, une alerte
+SVM ou CNN sélectionne le modèle correspondant. Les tentatives automatiques
+sont limitées à une par modèle toutes les 24 heures, avec suivi dans S3.
+Le CNN reste sur CPU GitHub, pas sur Lightning AI ; la promotion reste manuelle.
+Voir le [guide GitHub Actions](../../.github/workflows/readme_github_actions.md)
+pour l'activation et les limites. L'ancien DAG EC2 dans `backup_dags/` reste
+une démonstration, pas un pipeline CNN prêt à être lancé.
 
 ### Rapport des morceaux de réentraînement
 

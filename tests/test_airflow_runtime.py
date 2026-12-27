@@ -76,6 +76,9 @@ assert 'process_production' in bag.dags['01b_etl_csv_musicAI2'].task_ids
 catalog = bag.dags['01b_etl_csv_musicAI2'].get_task('publish_catalog')
 assert catalog.upstream_task_ids == {'concat_features', 'concat_spectro'}
 assert catalog.downstream_task_ids == {'process_production'}
+assert bag.dags['01b_etl_csv_musicAI2'].get_task('check_for_updates').downstream_task_ids == {'concat_features', 'concat_spectro'}
+assert bag.dags['01b_etl_csv_musicAI2'].get_task('process_production').downstream_task_ids == {'mark_execution_success'}
+assert bag.dags['02_monitoring_drift_musicAI_cyril'].get_task('check_for_updates').downstream_task_ids == {'monitoring_drift_and_decide'}
 print('Real DAGs imported successfully')
 """
     docker(

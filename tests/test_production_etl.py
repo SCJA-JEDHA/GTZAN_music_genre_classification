@@ -138,6 +138,28 @@ def test_real_fingerprint_quarantines_common_passage(prod_etl, s3_mock):
     assert prod_etl._read_json(s3_mock, "test-bucket", prod_etl.LATEST_KEY) is None
 
 
+def test_blues_duplicate_is_quarantined(prod_etl, s3_mock):
+    if not shutil.which(os.getenv("FPCALC_PATH", "fpcalc")):
+        pytest.skip("fpcalc non installé")
+    bucket = "test-bucket"
+    data = ROOT / "tests" / "test_data"
+    reference_key = f"{prod_etl.GTZAN_PREFIX}blues/blues.00001.wav"
+    s3_mock.put_object(Bucket=bucket, Key=reference_key, Body=(data / "blues00001.wav").read_bytes())
+    _put_track(s3_mock, bucket, FIRST, (data / "blues.00001_test_doublon.wav").read_bytes())
+
+    prod_etl.run(s3_mock, bucket, "run-1")
+
+    state = _json(s3_mock, bucket, f"{prod_etl.STATE_PREFIX}{FIRST}.json")
+    assert state["status"] == "pending"
+    assert any(
+        match["key"] == reference_key
+        and match["kind"] == "gtzan"
+        and match["estimated_seconds"] >= 14.5
+        for match in state["matches"]
+    )
+    assert prod_etl._read_json(s3_mock, bucket, prod_etl.LATEST_KEY) is None
+
+
 def test_stale_review_fails_closed(prod_etl, s3_mock, monkeypatch):
     bucket = "test-bucket"
     _put_track(s3_mock, bucket, FIRST, b"audio")
