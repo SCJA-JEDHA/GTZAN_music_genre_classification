@@ -429,16 +429,14 @@ son dernier succès. Un échec est réessayé ; le suivi est enregistré sous
 par le worker. Le premier snapshot rencontré est évalué et une exécution
 manuelle avec `{"force": true}` permet de le réévaluer.
 
-L'automatisation prévue n'est pas encore implémentée : un workflow GitHub
-consulterait les alertes, déclencherait le SVM sur GitHub Actions et le CNN sur
-une EC2 temporaire, au maximum une fois par modèle toutes les 24 heures.
-Une dérive des données concernerait les deux modèles ; une dérive de modèle
-concernerait uniquement le modèle correspondant. Les données d'entraînement
-devraient combiner GTZAN et les morceaux utilisateur validés ; la promotion
-resterait manuelle. La région envisagée est `eu-west-3` avec GPU ; le type
-d'instance, le budget et la durée maximale restent à définir et devront être
-des paramètres obligatoires avant activation. L'ancien DAG EC2 dans
-`backup_dags/` est une démonstration, pas un pipeline CNN prêt à être lancé.
+Le workflow GitHub `orchestrate_retraining.yml` consulte les tags MLflow toutes
+les 15 minutes : une alerte de données sélectionne les deux modèles, une alerte
+SVM ou CNN sélectionne le modèle correspondant. Les tentatives automatiques
+sont limitées à une par modèle toutes les 24 heures, avec suivi dans S3.
+Le CNN reste sur CPU GitHub, pas sur Lightning AI ; la promotion reste manuelle.
+Voir le [guide GitHub Actions](../../.github/workflows/readme_github_actions.md)
+pour l'activation et les limites. L'ancien DAG EC2 dans `backup_dags/` reste
+une démonstration, pas un pipeline CNN prêt à être lancé.
 
 ### Rapport des morceaux de réentraînement
 
