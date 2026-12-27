@@ -168,6 +168,7 @@ def train_process(
             for inputs, labels in val_loader:
                 inputs = inputs.to(DEVICE)
                 labels = labels.to(DEVICE)
+                outputs = model(inputs)
                 #outputs = model(inputs).squeeze()  # Inférence
                 loss = criterion(outputs, labels)  # Calcul de la val_loss
                 val_loss += loss.item()  # Accumulation del a val_loss
