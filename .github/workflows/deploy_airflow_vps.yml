@@ -56,8 +56,8 @@ jobs:
       - name: Sync files
         run: |
           ssh vps "mkdir -p ~/$REMOTE_DIR/infrastructure/airflow ~/$REMOTE_DIR/apps/frontend"
-          rsync -az --delete \
-            --exclude '.env' --exclude 'logs/' --exclude 'data/' --exclude 'backup_dags/' \
+          rsync -az --delete --omit-dir-times --no-perms \
+            --exclude '.env' --exclude 'logs/' --exclude 'config/' --exclude 'data/' --exclude 'backup_dags/' \
             --exclude '*.dump' --exclude '*.ipynb' --exclude '__pycache__/' \
             infrastructure/airflow/ vps:$REMOTE_DIR/infrastructure/airflow/
           rsync -az apps/frontend/audio_pipeline.py apps/frontend/musicai_catalog.py \
