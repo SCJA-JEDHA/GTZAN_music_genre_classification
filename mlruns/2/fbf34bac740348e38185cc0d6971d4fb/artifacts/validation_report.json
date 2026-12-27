@@ -1,0 +1,114 @@
+{
+  "family": "svm",
+  "generated_at": "2026-12-22T16:45:51+00:00",
+  "status": "passed",
+  "challenger": {
+    "name": "MGC_features_SVM_baseline",
+    "version": 2,
+    "run_id": "bee6dfa8f6964692a00192f2e3656b69"
+  },
+  "production": {
+    "name": "MGC_features_SVM_baseline",
+    "version": 1,
+    "run_id": "cb62ffe470bd49d8b0c0cdc1ea584b07",
+    "seen_rows_origin": "manifest"
+  },
+  "evaluation": {
+    "rows": 12,
+    "locked_test_rows": 12,
+    "excluded_seen_by_production": 0,
+    "rows_by_source": {
+      "gtzan": 8,
+      "production": 4
+    }
+  },
+  "thresholds": {
+    "min_rows": 1,
+    "max_genre_drop": 0.1,
+    "min_accuracy": 0.5
+  },
+  "challenger_scores": {
+    "accuracy": 0.3333333333333333,
+    "f1_weighted": 0.3142857142857143,
+    "f1_macro": 0.3142857142857143,
+    "recall_by_genre": {
+      "jazz": 0.16666666666666666,
+      "rock": 0.5
+    },
+    "precision_by_genre": {
+      "jazz": 0.25,
+      "rock": 0.375
+    },
+    "confusion_matrix": {
+      "labels": [
+        "jazz",
+        "rock"
+      ],
+      "rows_actual_columns_predicted": [
+        [
+          1,
+          5
+        ],
+        [
+          3,
+          3
+        ]
+      ]
+    }
+  },
+  "production_scores": {
+    "accuracy": 0.3333333333333333,
+    "f1_weighted": 0.3142857142857143,
+    "f1_macro": 0.3142857142857143,
+    "recall_by_genre": {
+      "jazz": 0.16666666666666666,
+      "rock": 0.5
+    },
+    "precision_by_genre": {
+      "jazz": 0.25,
+      "rock": 0.375
+    },
+    "confusion_matrix": {
+      "labels": [
+        "jazz",
+        "rock"
+      ],
+      "rows_actual_columns_predicted": [
+        [
+          1,
+          5
+        ],
+        [
+          3,
+          3
+        ]
+      ]
+    }
+  },
+  "contested": {
+    "production_right_challenger_wrong": 0,
+    "challenger_right_production_wrong": 0
+  },
+  "checks": [
+    {
+      "name": "eval_rows",
+      "passed": true,
+      "detail": "12 lignes (minimum 1)"
+    },
+    {
+      "name": "accuracy",
+      "passed": true,
+      "detail": "challenger 0.333 / production 0.333"
+    },
+    {
+      "name": "f1_weighted",
+      "passed": true,
+      "detail": "challenger 0.314 / production 0.314"
+    },
+    {
+      "name": "recall_by_genre",
+      "passed": true,
+      "detail": "pire baisse : jazz +0.000 (seuil 0.1)"
+    }
+  ]
+}

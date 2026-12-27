@@ -15,7 +15,7 @@ from mlflow import MlflowClient
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TRAIN = REPO_ROOT / "training" / "svm" / "train.py"
 PROMOTE = REPO_ROOT / "training" / "svm" / "promote.py"
-FEATURES_CSV = REPO_ROOT / "test_data" / "features_30_sec.csv"
+FEATURES_CSV = REPO_ROOT / "tests" / "test_data" / "features_30_sec.csv"
 
 MODEL_NAME = "MGC_features_SVM_baseline"
 

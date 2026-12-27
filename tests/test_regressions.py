@@ -83,6 +83,7 @@ def test_second_save_preserves_first_track(app, batch_session, s3_mock, tmp_path
 
     # on retagge une 2ème ligne pour la même session_id et on resauvegarde
     name2 = "song2.wav"
+    (tmp_path / name2).write_bytes(b"second original audio")
     y2, sr2 = batch_session["y"], batch_session["sr"]
     feats2 = app.compute_features(y2, sr2, filename=name2)
     feats2["user_name"] = "tester"
@@ -116,6 +117,12 @@ def test_second_save_preserves_first_track(app, batch_session, s3_mock, tmp_path
         for obj in objects
     }
     assert names == {"song1.wav", "song2.wav"}
+    for track_id in ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"):
+        s3_mock.head_object(Bucket="test-bucket", Key=f"{app.INGESTION_COMMIT_PREFIX}{track_id}.json")
+    assert s3_mock.get_object(
+        Bucket="test-bucket",
+        Key=f"{app.ORIGINAL_MUSIC_PREFIX}22222222-2222-4222-8222-222222222222.wav",
+    )["Body"].read() == b"second original audio"
 
 
 def test_append_helper_creates_file_when_absent(app, s3_mock):

@@ -1,0 +1,80 @@
+name: Réentraînement SVM mixte
+
+on:
+  workflow_call:
+    inputs:
+      gtzan:
+        required: true
+        type: string
+      production:
+        required: true
+        type: string
+      manifest:
+        required: true
+        type: string
+      monitoring_plan:
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  retrain_svm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      AWS_BUCKET: ${{ vars.AWS_BUCKET }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || 'eu-west-3' }}
+      MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+      GTZAN: ${{ inputs.gtzan }}
+      PRODUCTION: ${{ inputs.production }}
+      SHARED_MANIFEST: ${{ inputs.manifest }}
+      MONITORING_PLAN: ${{ inputs.monitoring_plan }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: training/svm/requirements.txt
+
+      - name: Installer les dépendances
+        run: |
+          python -m pip install -r training/svm/requirements.txt
+          python -m pip install pytest pytest-timeout "moto[s3]"
+
+      - name: Tester le SVM mixte
+        run: python -m pytest tests/test_train_model_features.py -q --rootdir=. --timeout=600
+
+      - name: Réveiller le serveur MLflow
+        run: |
+          for i in $(seq 1 40); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "${MLFLOW_TRACKING_URI%/}/health" || true)
+            echo "tentative $i : HTTP $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 15
+          done
+          echo "Le serveur MLflow ne répond pas"
+          exit 1
+
+      - name: Enregistrer la tentative automatique SVM
+        if: ${{ inputs.monitoring_plan != '' }}
+        run: python -m training.monitoring_retraining begin --family svm --plan "$MONITORING_PLAN"
+
+      - name: Entraîner le challenger SVM
+        run: |
+          python -m training.svm.train_model_features \
+            --gtzan "$GTZAN" \
+            --production "$PRODUCTION" \
+            --shared-manifest "$SHARED_MANIFEST"
+
+      - name: Confirmer le traitement des alertes SVM
+        if: ${{ inputs.monitoring_plan != '' }}
+        run: python -m training.monitoring_retraining complete --family svm --plan "$MONITORING_PLAN"

@@ -4,12 +4,13 @@ import json
 import queue
 import sys
 import types
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+from dateutil.tz import tzlocal, tzoffset
 
 
 TRACK_ID = "11111111-1111-4111-8111-111111111111"
@@ -18,6 +19,7 @@ OTHER_ID = "22222222-2222-4222-8222-222222222222"
 
 @pytest.fixture
 def etl(monkeypatch, app):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.parent / "infrastructure" / "airflow" / "dags"))
     class FakeAirflowObject:
         def __init__(self, *args, **kwargs):
             pass
@@ -37,7 +39,7 @@ def etl(monkeypatch, app):
     empty = types.ModuleType("airflow.operators.empty")
     empty.EmptyOperator = FakeAirflowObject
     python = types.ModuleType("airflow.operators.python")
-    python.PythonOperator = FakeAirflowObject
+    python.PythonOperator = python.ShortCircuitOperator = FakeAirflowObject
     for name, module in (
         ("airflow", airflow), ("airflow.operators", operators),
         ("airflow.operators.empty", empty), ("airflow.operators.python", python),
@@ -50,6 +52,17 @@ def etl(monkeypatch, app):
     spec.loader.exec_module(module)
     module.PROCESS_SINCE = datetime(1970, 1, 1, tzinfo=timezone.utc)
     return module
+
+
+class _TaskInstance:
+    def __init__(self):
+        self.values = {}
+
+    def xcom_push(self, key, value):
+        self.values[key] = value
+
+    def xcom_pull(self, task_ids, key):
+        return self.values.get(key)
 
 
 @pytest.fixture
@@ -67,6 +80,66 @@ def fresh_queue(app, tmp_path):
     state.batch_features_cache = {}
     state.batch_display_spectro_cache = {}
     state.active_row_idx = 0
+
+
+def test_production_etl_is_disabled_by_default(etl, monkeypatch):
+    monkeypatch.delenv("MUSICAI_PRODUCTION_ETL_ENABLED", raising=False)
+    monkeypatch.setattr(etl.boto3, "client", lambda *args: pytest.fail("S3 ne doit pas être appelé"))
+    etl._process_production(run_id="run-1")
+
+
+def test_production_etl_receives_airflow_run_id_when_enabled(etl, monkeypatch):
+    calls = []
+    production = types.ModuleType("musicai_production_etl")
+    production.run = lambda s3, bucket, run_id: calls.append((s3, bucket, run_id))
+    monkeypatch.setitem(sys.modules, "musicai_production_etl", production)
+    monkeypatch.setenv("MUSICAI_PRODUCTION_ETL_ENABLED", "true")
+    monkeypatch.setattr(etl.boto3, "client", lambda *args: "s3-client")
+    etl._process_production(run_id="run-1")
+    assert calls == [("s3-client", "test-bucket", "run-1")]
+
+
+def test_etl_runs_for_committed_music_and_retries_until_success(etl, s3_mock, monkeypatch):
+    monkeypatch.setenv("MUSICAI_PRODUCTION_ETL_ENABLED", "false")
+    ti = _TaskInstance()
+    assert not etl._check_for_updates(ti=ti)
+
+    uncommitted = f"{etl.INPUT_PREFIX_FEATURES}features_track_{TRACK_ID}.csv"
+    s3_mock.put_object(Bucket=etl.S3_BUCKET, Key=uncommitted, Body=b"pending")
+    assert not etl._check_for_updates(ti=ti)
+    s3_mock.put_object(Bucket=etl.S3_BUCKET, Key=f"{etl.COMMIT_PREFIX}{TRACK_ID}.json", Body="{}")
+    assert etl._check_for_updates(ti=ti)
+    assert etl._check_for_updates(ti=ti)
+    etl._mark_execution_success(ti=ti)
+    assert not etl._check_for_updates(ti=ti)
+    assert etl._check_for_updates(ti=ti, dag_run=types.SimpleNamespace(conf={"force": True}))
+    etl._mark_execution_success(ti=ti)
+    assert not etl._check_for_updates(ti=ti)
+
+    s3_mock.put_object(Bucket=etl.S3_BUCKET, Key=uncommitted, Body=b"updated")
+    assert etl._check_for_updates(ti=ti)
+    s3_mock.put_object(Bucket=etl.S3_BUCKET, Key=f"{etl.COMMIT_PREFIX}{OTHER_ID}.json", Body="{}")
+    etl._mark_execution_success(ti=ti)
+    assert etl._check_for_updates(ti=ti)
+
+
+def test_etl_rechecks_when_production_is_enabled_or_reviewed(etl, s3_mock, monkeypatch):
+    from musicai_production_etl import DECISION_PREFIX
+
+    monkeypatch.setenv("MUSICAI_PRODUCTION_ETL_ENABLED", "false")
+    ti = _TaskInstance()
+    s3_mock.put_object(Bucket=etl.S3_BUCKET, Key=f"{etl.COMMIT_PREFIX}{TRACK_ID}.json", Body="{}")
+    assert etl._check_for_updates(ti=ti)
+    etl._mark_execution_success(ti=ti)
+
+    monkeypatch.setenv("MUSICAI_PRODUCTION_ETL_ENABLED", "true")
+    assert etl._check_for_updates(ti=ti)
+    etl._mark_execution_success(ti=ti)
+    assert not etl._check_for_updates(ti=ti)
+    s3_mock.put_object(Bucket=etl.S3_BUCKET, Key=f"{DECISION_PREFIX}{TRACK_ID}.json", Body='{"decision":"duplicate"}')
+    assert etl._check_for_updates(ti=ti)
+    etl._mark_execution_success(ti=ti)
+    assert not etl._check_for_updates(ti=ti)
 
 
 def test_audio_requires_45_seconds_after_trim(app, monkeypatch, tmp_path):
@@ -156,6 +229,32 @@ def test_incomplete_upload_is_hidden_and_retry_is_idempotent(app, batch_session,
     assert saved.loc[0, "track_id"] == TRACK_ID
     marker = json.loads(s3_mock.get_object(Bucket=app.BUCKET, Key=f"{app.INGESTION_COMMIT_PREFIX}{TRACK_ID}.json")["Body"].read())
     assert marker["features"] == feature_key
+    assert marker["original"] == f"{app.ORIGINAL_MUSIC_PREFIX}{TRACK_ID}.wav"
+    assert s3_mock.get_object(Bucket=app.BUCKET, Key=marker["original"])["Body"].read() == b"original audio"
+
+
+def test_missing_original_fails_before_commit(app, batch_session, s3_mock, tmp_path):
+    (tmp_path / batch_session["name"]).unlink()
+    row = app.st.session_state.df_user_music_temp.iloc[0]
+    with pytest.raises(FileNotFoundError, match="original"):
+        app._save_one_tagged_row(s3_mock, row, app.st.session_state.features_user_temp, app.st.session_state.spectro_user)
+    result = s3_mock.list_objects_v2(Bucket=app.BUCKET, Prefix=f"{app.INGESTION_COMMIT_PREFIX}{TRACK_ID}.json")
+    assert result.get("KeyCount", 0) == 0
+
+
+def test_legacy_marker_retry_uploads_original(app, batch_session, s3_mock):
+    marker_key = f"{app.INGESTION_COMMIT_PREFIX}{TRACK_ID}.json"
+    marker = {
+        "track_id": TRACK_ID,
+        "features": f"{app.FEATURES_USER_PREFIX}features_track_{TRACK_ID}.csv",
+        "spectro": f"{app.SPECTRO_CSV_PREFIX}spectro_track_{TRACK_ID}.csv",
+    }
+    s3_mock.put_object(Bucket=app.BUCKET, Key=marker_key, Body=json.dumps(marker))
+    state = app.st.session_state
+    app._save_one_tagged_row(s3_mock, state.df_user_music_temp.iloc[0], state.features_user_temp, state.spectro_user)
+    updated = json.loads(s3_mock.get_object(Bucket=app.BUCKET, Key=marker_key)["Body"].read())
+    assert updated["original"] == f"{app.ORIGINAL_MUSIC_PREFIX}{TRACK_ID}.wav"
+    assert s3_mock.get_object(Bucket=app.BUCKET, Key=updated["original"])["Body"].read() == b"original audio"
 
 
 def test_save_failure_keeps_track_for_retry(app, batch_session, s3_mock, monkeypatch):
@@ -215,3 +314,55 @@ def test_etl_ingests_committed_tracks_and_preserves_legacy_output(app, batch_ses
     assert features[features["track_id"] == TRACK_ID].iloc[0]["label"] == "rock"
     assert set(spectro["track_id"]) == {TRACK_ID, OTHER_ID}
     assert set(spectro["label"]) == {"rock"}
+    etl._publish_catalog()
+    from musicai_catalog import collect_user_tracks
+    tracks = collect_user_tracks(s3_mock, app.BUCKET)
+    assert set(tracks["track_id"]) == {TRACK_ID, OTHER_ID}
+    assert set(tracks["audio_key"]) == {f"{app.MUSIC_FILES_PREFIX}{track_id}.wav" for track_id in (TRACK_ID, OTHER_ID)}
+
+
+def test_etl_incremental_dates_accept_mixed_iso_formats(etl):
+    existing = pd.DataFrame([
+        {"source_key": "old.csv", "date": "2026-01-01 00:00:00+00:00"},
+        {"source_key": "track.csv", "date": "2026-12-17T12:00:00.123456+00:00"},
+    ])
+    newer = {
+        "key": "track.csv",
+        "last_modified": datetime(2026, 12, 17, 12, 0, 1, 123456, tzinfo=timezone.utc),
+    }
+    unchanged = {
+        "key": "old.csv", "last_modified": datetime(2026, 1, 1, tzinfo=timezone.utc),
+    }
+
+    assert etl._filter_unprocessed([unchanged, newer], existing) == [newer]
+
+
+@pytest.mark.parametrize("s3_timezone", [tzlocal(), tzoffset("S3", 7200)], ids=["tzlocal", "offset"])
+def test_etl_merge_dates_preserve_history_and_latest_version(etl, s3_mock, s3_timezone):
+    modified = datetime(2026, 12, 17, 14, 0, 1, 654321, tzinfo=s3_timezone)
+    previous_date = (modified.astimezone(timezone.utc) - timedelta(seconds=1)).isoformat()
+    existing = pd.DataFrame([
+        {"filename": "historic.wav", "label": "blues", "date": "2026-01-01 00:00:00+00:00"},
+        {"track_id": TRACK_ID, "label": "rock", "date": previous_date},
+    ])
+    before = existing.copy(deep=True)
+    filename = f"features_track_{TRACK_ID}.csv"
+    key = f"{etl.INPUT_PREFIX_FEATURES}{filename}"
+    s3_mock.put_object(
+        Bucket=etl.S3_BUCKET, Key=key,
+        Body=pd.DataFrame([{"track_id": TRACK_ID, "label": "jazz"}]).to_csv(index=False),
+    )
+    files = [{"key": key, "filename": filename, "last_modified": modified}]
+
+    merged = etl._merge_and_dedup(existing, files, s3_mock)
+
+    assert len(merged) == 2
+    assert merged.loc[merged["filename"] == "historic.wav", "label"].tolist() == ["blues"]
+    latest = merged.loc[merged["track_id"] == TRACK_ID].iloc[0]
+    assert latest["label"] == "jazz"
+    assert latest["date"] == pd.Timestamp(modified.astimezone(timezone.utc))
+    assert merged["date"].notna().all()
+    assert str(merged["date"].dtype) == "datetime64[ns, UTC]"
+    pd.testing.assert_frame_equal(existing, before)
+    reloaded = pd.read_csv(io.StringIO(merged.to_csv(index=False)))
+    assert etl._filter_unprocessed(files, reloaded) == []

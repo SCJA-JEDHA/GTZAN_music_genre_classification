@@ -4,7 +4,7 @@ test_audio_pipeline.py
 Tests unitaires du pipeline audio (chargement, validation, features, spectrogrammes),
 basés sur audio_pipeline.py (fonctions pures, sans Streamlit/S3 — cf. conftest.py).
 
-Prérequis : un répertoire test_data/ à la racine du repo contenant :
+Prérequis : un répertoire tests/test_data/ contenant :
   - au moins un fichier .wav, .mp3, .ogg et .flac (mêmes morceaux, pour comparaison croisée)
   - features.csv : référence générée par compute_features() sur ces mêmes fichiers
                     (colonne 'filename' = nom du fichier AVEC extension, ex. "track1.wav")

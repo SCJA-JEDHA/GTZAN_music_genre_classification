@@ -1,0 +1,35 @@
+artifact_path: file:///C:/Users/R391193/OneDrive - Volvo Group/2.1.Project2024/jedha/jedha_Full_stack/M11_projet/music_genre_classification/GTZAN_music_genre_classification/mlruns/1/models/m-e7a46f84800849fbb5b501bfe67b5eed/artifacts
+flavors:
+  python_function:
+    env:
+      conda: conda.yaml
+      virtualenv: python_env.yaml
+    loader_module: mlflow.sklearn
+    model_path: model.skops
+    predict_fn: predict
+    python_version: 3.11.9
+  sklearn:
+    code: null
+    pickled_model: model.skops
+    serialization_format: skops
+    sklearn_version: 1.8.0
+    skops_trusted_types: null
+is_signature_from_type_hint: false
+mlflow_version: 3.14.0
+model_id: m-e7a46f84800849fbb5b501bfe67b5eed
+model_size_bytes: 39435
+model_uuid: m-e7a46f84800849fbb5b501bfe67b5eed
+prompts: null
+run_id: ae4897783a014364ab1b324fe68a6c34
+saved_input_example_info:
+  artifact_path: input_example.json
+  pandas_orient: split
+  serving_input_path: serving_input_example.json
+  type: dataframe
+signature:
+  inputs: '[{"type": "double", "name": "feature_a", "required": true}, {"type": "double",
+    "name": "feature_b", "required": true}]'
+  outputs: '[{"type": "tensor", "tensor-spec": {"dtype": "int64", "shape": [-1]}}]'
+  params: null
+type_hint_from_example: false
+utc_time_created: '2026-12-20 13:30:54.864166'

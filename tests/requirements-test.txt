@@ -6,6 +6,7 @@ python-dotenv
 # mlflow 3.5 importe sqlalchemy.pool.FallbackAsyncAdaptedQueuePool, retiré dans SQLAlchemy 2.1
 sqlalchemy>=2.0.41,<2.1
 soundfile
+evidently==0.7.21
 
 pandas>=2.0
 numpy>=1.26
