@@ -1,0 +1,105 @@
+name: Deploy Airflow on OVH VPS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infrastructure/airflow/**"
+      - "apps/frontend/audio_pipeline.py"
+      - "apps/frontend/musicai_catalog.py"
+      - ".github/workflows/deploy_airflow_vps.yml"
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: "Reconstruire l'image Docker"
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-airflow-vps
+  cancel-in-progress: false
+
+env:
+  REMOTE_DIR: musicai
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          SSH_PORT: ${{ secrets.VPS_SSH_PORT || '22' }}
+          HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          if printf '%s' "$SSH_KEY" | grep -q 'BEGIN'; then
+            printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_deploy
+          else
+            printf '%s' "$SSH_KEY" | tr -d ' \r\n' | base64 -d > ~/.ssh/id_deploy
+          fi
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keygen -y -f ~/.ssh/id_deploy > /dev/null || { echo "::error::VPS_SSH_KEY illisible : recopie la cle privee complete (BEGIN..END), sans passphrase"; exit 1; }
+          ssh-keyscan -p "$SSH_PORT" -H "$HOST" >> ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host vps
+            HostName $HOST
+            User ${{ secrets.VPS_USER }}
+            Port $SSH_PORT
+            IdentityFile ~/.ssh/id_deploy
+            ServerAliveInterval 30
+          EOF
+
+      - name: Sync files
+        run: |
+          ssh vps "mkdir -p ~/$REMOTE_DIR/infrastructure/airflow ~/$REMOTE_DIR/apps/frontend"
+          rsync -az --delete --omit-dir-times --no-perms \
+            --exclude '.env' --exclude 'logs/' --exclude 'config/' --exclude 'data/' --exclude 'backup_dags/' \
+            --exclude '*.dump' --exclude '*.ipynb' --exclude '__pycache__/' \
+            infrastructure/airflow/ vps:$REMOTE_DIR/infrastructure/airflow/
+          rsync -az apps/frontend/audio_pipeline.py apps/frontend/musicai_catalog.py \
+            vps:$REMOTE_DIR/apps/frontend/
+
+      - name: Write .env
+        env:
+          AIRFLOW_ENV: ${{ secrets.AIRFLOW_ENV }}
+        run: |
+          printf '%s\n' "$AIRFLOW_ENV" | ssh vps "umask 077 && cat > ~/$REMOTE_DIR/infrastructure/airflow/.env"
+
+      - name: Restart Airflow
+        env:
+          REBUILD: ${{ inputs.rebuild }}
+          HOST: ${{ secrets.VPS_HOST }}
+          DOMAIN: ${{ vars.AIRFLOW_DOMAIN }}
+        run: |
+          DOMAIN="${DOMAIN:-$(echo "$HOST" | tr . -).sslip.io}"
+          ssh vps "REBUILD=$REBUILD REMOTE_DIR=$REMOTE_DIR AIRFLOW_DOMAIN=$DOMAIN bash -s" <<'EOF'
+          set -euo pipefail
+          cd ~/$REMOTE_DIR/infrastructure/airflow
+          export COMPOSE_FILE=docker-compose.yaml:docker-compose.caddy.yml
+          if command -v ufw >/dev/null && sudo -n true 2>/dev/null; then
+            sudo ufw allow 80/tcp >/dev/null && sudo ufw allow 443/tcp >/dev/null
+          fi
+          # Le compose monte ${LOCALAPPDATA}/MusicAI/ca-bundle.pem (chemin Windows)
+          export LOCALAPPDATA="$HOME/.local/share"
+          mkdir -p "$LOCALAPPDATA/MusicAI" logs config plugins dags
+          cp /etc/ssl/certs/ca-certificates.crt "$LOCALAPPDATA/MusicAI/ca-bundle.pem"
+          grep -q '^AIRFLOW_UID=' .env || echo "AIRFLOW_UID=$(id -u)" >> .env
+          if [ "$REBUILD" = "true" ] || ! docker image inspect musicai-airflow:2.10.4 >/dev/null 2>&1; then
+            docker compose build
+          fi
+          docker compose up -d --remove-orphans
+          docker compose exec -T airflow-scheduler airflow dags reserialize
+          docker compose ps
+          echo "Airflow : https://$AIRFLOW_DOMAIN"
+          EOF
+
+      - name: Verify
+        run: |
+          ssh vps "cd ~/$REMOTE_DIR/infrastructure/airflow && export LOCALAPPDATA=\$HOME/.local/share && \
+            export COMPOSE_FILE=docker-compose.yaml:docker-compose.caddy.yml AIRFLOW_DOMAIN=x && \
+            docker compose exec -T airflow-scheduler airflow dags list-import-errors | tee /tmp/errors.txt; \
+            grep -q 'No data found' /tmp/errors.txt"
