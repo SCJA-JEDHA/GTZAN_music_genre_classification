@@ -100,7 +100,7 @@ def predict_cnn(client, version, rows, reference):
     import torch
     from torch.utils.data import DataLoader
 
-    from training.cnn.train_cnn import ImageDataset
+    from training.cnn.image_dataset import ImageDataset
 
     names = class_names(client, version, reference)
     model = _load_torch_model(f"models:/{version.name}/{version.version}")

@@ -71,29 +71,30 @@ jobs:
         id: build
         run: echo "image=$IMAGE_NAME:$TAG" >> $GITHUB_OUTPUT
           
-  train:
-    needs: image
-
-
 
   train:
+
     needs: image
     if: ${{ !cancelled() && needs.image.result != 'failure' && (github.event_name != 'push' || contains(github.event.head_commit.message, '[train]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
+
     env:
       AWS_BUCKET: ${{ vars.AWS_BUCKET }}
       BUCKET: ${{ vars.AWS_BUCKET }}
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION || 'eu-west-3' }}
+      AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION || 'eu-west-3' }}
+
       MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
       LIGHTNING_API_KEY: ${{ secrets.LIGHTNING_API_KEY }}
-      LIGHTNING_TEAMSPACE: ${{ vars.LIGHTNING_TEAMSPACE || 'training-space' }}
+      LIGHTNING_TEAMSPACE: ${{ secrets.LIGHTNING_TEAMSPACE || 'training-space' }}
+
       PRODUCTION_FEATURES: ${{ inputs.production }}
       MANIFEST: ${{ inputs.manifest }}
       MONITORING_PLAN: ${{ inputs.monitoring_plan }}
-    steps:
+
+    steps:  
       - name: 1. Récupérer le code
         uses: actions/checkout@v4
 
@@ -120,25 +121,36 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" != "schedule" ]; then
             echo "IMAGE=${{ needs.image.outputs.image }}" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          python - <<'PY'
+          else
+
+            python - <<'PY'
+
           import os
           import sys
           from mlflow import MlflowClient
 
           client = MlflowClient()
+
           champions = [m for m in client.search_registered_models() if "production_cnn" in m.aliases]
           if len(champions) != 1:
               sys.exit(f"Il faut un seul champion production_cnn, trouvé : {len(champions)}")
+
           version = client.get_model_version_by_alias(champions[0].name, "production_cnn")
+
           image = client.get_run(version.run_id).data.tags.get("image")
+
           if not image:
               sys.exit("Le champion n'a pas de tag image dans MLflow")
+
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as sortie:
               sortie.write(f"IMAGE={image}\n")
+
           print("Image du champion :", image)
           PY
+
+          fi
+          
+          
 
       - name: 6. Noter la tentative (begin, seulement sur une alerte)
         if: ${{ inputs.monitoring_plan != '' }}
@@ -149,7 +161,7 @@ jobs:
           export MANIFEST_KEY="${MANIFEST#s3://*/}"
           echo "Image : $IMAGE"
           echo "Manifeste : $MANIFEST_KEY"
-          python training/cnn/lancer_lightning.py --vrai
+          python -u scripts/launch_lightning.py --challenger
 
       - name: 8. Noter que l'alerte est traitée (complete, seulement sur une alerte)
         if: ${{ inputs.monitoring_plan != '' }}

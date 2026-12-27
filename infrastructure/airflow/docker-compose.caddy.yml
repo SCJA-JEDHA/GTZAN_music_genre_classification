@@ -1,0 +1,27 @@
+# Reverse proxy HTTPS (Let's Encrypt) devant l'interface Airflow.
+# Usage : docker compose -f docker-compose.yaml -f docker-compose.caddy.yml up -d
+# AIRFLOW_DOMAIN doit résoudre vers l'IP du serveur (ex. 148-113-11-154.sslip.io).
+services:
+  caddy:
+    image: caddy:2
+    restart: always
+    environment:
+      AIRFLOW_DOMAIN: ${AIRFLOW_DOMAIN:?Définir AIRFLOW_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      airflow-webserver:
+        condition: service_healthy
+
+  airflow-webserver:
+    environment:
+      AIRFLOW__WEBSERVER__ENABLE_PROXY_FIX: "True"
+
+volumes:
+  caddy-data:
+  caddy-config:
