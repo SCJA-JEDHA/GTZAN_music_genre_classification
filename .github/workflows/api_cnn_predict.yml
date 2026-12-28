@@ -3,7 +3,7 @@ name: Sync API CNN predict vers HF Space
 on:
   # CI : déclenchement lors d'une demande de PR vers main, construction de l'image + tests
   pull_request:
-    branches: [main]
+    branches: [dev, main]
     paths:
       - 'apps/api_predict_cnn/**'
       - '.github/workflows/api_cnn_predict.yml'
