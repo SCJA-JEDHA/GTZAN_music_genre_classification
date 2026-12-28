@@ -6,6 +6,7 @@ RUN --mount=type=secret,id=musicai_ca_bundle,mode=0444 \
     ca_bundle=/etc/ssl/certs/ca-certificates.crt; \
     if [ -f /run/secrets/musicai_ca_bundle ]; then ca_bundle=/run/secrets/musicai_ca_bundle; fi; \
     sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources; \
+    rm -f /etc/apt/sources.list.d/mariadb.list; \
     apt-get -o APT::Update::Error-Mode=any \
     -o Acquire::https::CaInfo="$ca_bundle" update \
     && apt-get -o Acquire::https::CaInfo="$ca_bundle" install -y --no-install-recommends \
