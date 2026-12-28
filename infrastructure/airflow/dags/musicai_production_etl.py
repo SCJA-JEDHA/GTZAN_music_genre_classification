@@ -8,6 +8,7 @@ import logging
 import os
 import tempfile
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,7 @@ DECISION_PREFIX = PRODUCTION_PREFIX + "review/"
 FINGERPRINT_PREFIX = PRODUCTION_PREFIX + "fingerprints/"
 LATEST_KEY = PRODUCTION_PREFIX + "latest.json"
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".flac", ".ogg"}
+FINGERPRINT_WORKERS = 8
 
 
 def _objects(s3, bucket, prefix):
@@ -100,7 +102,7 @@ def _download(s3, bucket, key, directory, name):
     return path
 
 
-def _cached_fingerprint(s3, bucket, reference, directory, path=None):
+def _cached_fingerprint(s3, bucket, reference, directory, path=None, memo=None):
     from musicai_fingerprint import fingerprint_file, fingerprint_version
 
     version = fingerprint_version(os.getenv("FPCALC_PATH", "fpcalc"))
@@ -108,6 +110,8 @@ def _cached_fingerprint(s3, bucket, reference, directory, path=None):
         f"{version}\n{reference['key']}\n{reference['etag']}".encode("utf-8")
     ).hexdigest()
     cache_key = f"{FINGERPRINT_PREFIX}{cache_id}.json"
+    if memo is not None and cache_key in memo:
+        return memo[cache_key]
     cached = _read_json(s3, bucket, cache_key)
     if cached is not None:
         if cached["version"] != version or cached["key"] != reference["key"] or cached["etag"] != reference["etag"]:
@@ -117,8 +121,13 @@ def _cached_fingerprint(s3, bucket, reference, directory, path=None):
                 "Empreinte avec erreurs de décodage pour %s : %s ; risque de doublons non détectés",
                 reference["key"], cached["diagnostics"],
             )
-        return np.asarray(cached["fingerprint"], dtype=np.uint32)
-    source = path or _download(s3, bucket, reference["key"], directory, "fingerprint-source")
+        fingerprint = np.asarray(cached["fingerprint"], dtype=np.uint32)
+        if memo is not None:
+            memo[cache_key] = fingerprint
+        return fingerprint
+    source = path or _download(
+        s3, bucket, reference["key"], directory, f"fingerprint-source-{uuid.uuid4().hex}",
+    )
     diagnostics = []
     try:
         fingerprint = fingerprint_file(source, diagnostics=diagnostics)
@@ -134,19 +143,23 @@ def _cached_fingerprint(s3, bucket, reference, directory, path=None):
             "Empreinte avec erreurs de décodage pour %s : %s ; risque de doublons non détectés",
             reference["key"], diagnostics,
         )
+    if memo is not None:
+        memo[cache_key] = fingerprint
     return fingerprint
 
 
-def _matches(s3, bucket, record, references, directory, query_path):
+def _matches(s3, bucket, record, references, directory, query_path, memo=None):
     from musicai_fingerprint import _candidate_offsets, find_common_passage
 
     query = {"key": record["original"], "etag": record["etag"]}
-    query_fp = _cached_fingerprint(s3, bucket, query, directory, query_path)
+    query_fp = _cached_fingerprint(s3, bucket, query, directory, query_path, memo)
+    others = [ref for ref in references if ref["key"] != record["original"]]
+    if memo is not None:
+        with ThreadPoolExecutor(max_workers=FINGERPRINT_WORKERS) as pool:
+            list(pool.map(lambda ref: _cached_fingerprint(s3, bucket, ref, directory, memo=memo), others))
     matches = []
-    for ref in references:
-        if ref["key"] == record["original"]:
-            continue
-        ref_fp = _cached_fingerprint(s3, bucket, ref, directory)
+    for ref in others:
+        ref_fp = _cached_fingerprint(s3, bucket, ref, directory, memo=memo)
         if not _candidate_offsets(ref_fp, query_fp):
             continue
         ref_path = _download(s3, bucket, ref["key"], directory, "candidate")
@@ -248,6 +261,7 @@ def run(s3, bucket, run_id):
             raise ValueError(f"Original modifié après traitement : {record['track_id']}")
     needs_check = any(state is None for state in states.values())
     references = _references(s3, bucket, records) if needs_check else []
+    memo = {}
     with tempfile.TemporaryDirectory(prefix="musicai_prod_") as directory:
         for record in records:
             track_id = record["track_id"]
@@ -256,7 +270,7 @@ def run(s3, bucket, run_id):
                 continue
             query_path = _download(s3, bucket, record["original"], directory, "query")
             if state is None:
-                matches = _matches(s3, bucket, record, references, directory, query_path)
+                matches = _matches(s3, bucket, record, references, directory, query_path, memo)
                 if matches:
                     state = {
                         "status": "pending", "track_id": track_id, "original": record["original"],
