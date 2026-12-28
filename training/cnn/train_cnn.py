@@ -304,7 +304,7 @@ if __name__ == "__main__":
     EARLY_STOP = args.early_stop
 
     # Arrêt immédiat s'il manque une variable
-    for varname in ["BUCKET", "MANIFEST_KEY", "PRODUCTION_FEATURES", "MLFLOW_TRACKING_URI", "IMAGE"]:
+    for varname in ["BUCKET", "MANIFEST_KEY", "PRODUCTION_FEATURES", "MLFLOW_TRACKING_URI", "IMAGE", PRESET_CNN]:
         if not os.getenv(varname):
             sys.exit(f"Variable absente : {varname}")
 
@@ -373,6 +373,7 @@ if __name__ == "__main__":
 
         # Nom de l'image Docker pour pouvoir réentraîner avec la même
         mlflow.set_tag("image", IMAGE)
+        mlflow.set_tag("preset_cnn", PRESET_CNN)
 
         mlflow.log_params({
             "batch_size": BATCH_SIZE,
