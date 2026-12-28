@@ -18,7 +18,6 @@ from sklearn.model_selection import train_test_split
 
 NB_THREADS = 10  # Nombre d'images téléchargées en même temps
 
-
 @lru_cache(maxsize=1)
 def _s3_client():
     """Une seule connexion S3, réutilisée pour toutes les images."""
