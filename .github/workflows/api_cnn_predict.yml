@@ -1,0 +1,72 @@
+name: Sync API CNN predict vers HF Space
+
+on:
+  # CI : déclenchement lors d'une demande de PR vers main, construction de l'image + tests
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/api_predict_cnn/**'
+      - '.github/workflows/api_cnn_predict.yml'
+  # CD : déploiement après le push consécutif à la validation de ladite PR
+  push:
+    branches: [main]
+    paths:
+      - 'apps/api_predict_cnn/**'
+      - '.github/workflows/api_cnn_predict.yml'
+  # Lancement manuel
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # CI, construction de l'image + tests
+  check_api_cnn:
+    # Permet le CI sur demande PR et en manuel
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Vérifier la syntaxe
+        run: python -m py_compile apps/api_predict_cnn/API_music_predict_image.py
+
+      - name: Vérifier que l'image Docker se construit
+        # Ligne if 
+        if: github.base_ref != 'dev'     # ligne ajoutée
+        run: |
+          docker build -t api-cnn-predict apps/api_predict_cnn
+          docker run --rm --network none --entrypoint python api-cnn-predict -c "import fastapi, mlflow, torch, torchvision, torchinfo"
+
+  # CD, déploiement
+  sync_api_cnn:
+    needs: check_api_cnn
+    if: ${{ !cancelled() && needs.check_api_cnn.result != 'failure' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-hf-api-cnn
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Préparer les fichiers à envoyer, sans secrets
+        run: python scripts/prepare_hf_snapshot.py apps/api_predict_cnn "$RUNNER_TEMP/hf-api-cnn"
+
+      - name: Push vers le Space Hugging Face
+        env:
+          HF_TOKEN_CNN: ${{ secrets.HF_TOKEN_CNN }}
+          HF_API_SPACE_REPO_CNN: ${{ secrets.HF_API_SPACE_REPO_CNN }}
+          HF_API_USER_CNN: ${{ secrets.HF_API_USER_CNN }}
+        run: |
+          cd "$RUNNER_TEMP/hf-api-cnn"
+
+          git init -b main
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -m "Deploy API CNN from ${GITHUB_SHA}"
+
+          git remote add hf-space "https://${HF_API_USER_CNN}:${HF_TOKEN_CNN}@huggingface.co/spaces/${HF_API_SPACE_REPO_CNN}"
+          git push hf-space main --force
