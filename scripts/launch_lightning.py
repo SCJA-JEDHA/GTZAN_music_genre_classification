@@ -40,7 +40,7 @@ def main():
     # Lancement du job
     job = Job.run(
         name=NAME_JOB,
-        command="cd /app && python -u train_cnn.py {PRESET_CNN}",
+        command=f"cd /app && python -u train_cnn.py {PRESET_CNN}",
         machine=Machine.A100,
         cloud_account="gcp-lightning-public-prod",
         image=IMAGE_TRAIN,
