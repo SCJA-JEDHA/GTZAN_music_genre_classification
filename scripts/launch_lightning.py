@@ -38,7 +38,7 @@ def main():
     # Lancement du job
     job = Job.run(
         name=NAME_JOB,
-        command="cd /app && python -u train_cnn.py --lr 3e-5",
+        command="cd /app && python -u train_cnn.py --lr 2e-5 --early_stop none",
         machine=Machine.A100,
         cloud_account="gcp-lightning-public-prod",
         image=IMAGE_TRAIN,
