@@ -94,6 +94,8 @@ jobs:
       MANIFEST: ${{ inputs.manifest }}
       MONITORING_PLAN: ${{ inputs.monitoring_plan }}
 
+      PRESET_CNN: ${{ github.event.inputs.preset_cnn || '--model_version v2 --lr 2e-5 --early_stop none' }}
+
     steps:  
       - name: 1. Récupérer le code
         uses: actions/checkout@v4

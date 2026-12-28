@@ -11,6 +11,17 @@ on:
         options: [svm, cnn, both]
         default: both
         required: true
+        
+      preset_cnn:
+        description: Préréglage du modèle CNN à utiliser
+        type: choice
+        options:
+          - '--model_version v2 --lr 1e-5 --early_stop none'
+          - '--model_version v2 --lr 2e-5 --early_stop none'
+          - '--model_version v3 --lr 3e-4 --early_stop min'
+          - '--model_version v3 --lr 3e-4 --early_stop none'
+        default: '--model_version v2 --lr 1e-5 --early_stop none'
+        required: true
   push:
     branches: [main, dev, record_music_prod]
     paths:
