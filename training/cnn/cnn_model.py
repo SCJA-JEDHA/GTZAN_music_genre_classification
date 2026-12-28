@@ -97,7 +97,7 @@ class CNN_AudioSpectralV3(nn.Module):
         return self.classifier(x)
 
 
-class CNN_AudioSpectralV3(nn.Module):
+class CNN_AudioSpectralV4(nn.Module):
     def __init__(self, num_classes=10):
         super().__init__()
         # BLOC CONV (FEATURES)
