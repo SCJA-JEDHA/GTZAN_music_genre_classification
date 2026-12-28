@@ -283,7 +283,6 @@ def test_loads_published_production_catalog_from_manifest(datasets, s3_mock):
     pd.testing.assert_frame_equal(result, production)
     assert manifest["features"] == key
 
-
 def test_shared_manifest_is_loaded_the_same_way_for_svm_and_cnn_from_s3(s3_mock, tmp_path):
     manifest = {"schema_version": 2, "rows": []}
     key = "MUSIC_PROD/partitions/latest.json"
@@ -292,7 +291,6 @@ def test_shared_manifest_is_loaded_the_same_way_for_svm_and_cnn_from_s3(s3_mock,
     local = tmp_path / "partitions.json"
     local.write_text(json.dumps(manifest), encoding="utf-8")
     assert _load_shared_manifest(str(local)) == manifest
-
 
 def test_manifest_rejects_unexpected_catalog_key(s3_mock):
     s3_mock.put_object(Bucket="test-bucket", Key="MUSIC_PROD/latest.json",
