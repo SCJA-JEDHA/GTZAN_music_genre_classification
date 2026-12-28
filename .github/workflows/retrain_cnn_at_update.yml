@@ -108,7 +108,7 @@ jobs:
           python-version: '3.12'
 
       - name: 3. Installer les outils de lancement
-        run: python -m pip install lightning-sdk python-dotenv boto3 "mlflow-skinny==3.5.0"
+        run: python -m pip install lightning-sdk python-dotenv boto3 "mlflow-skinny==3.5.0" pytest pyyaml
 
       - name: 4. Tester la commande envoyée à LightningAI
         run: python -m pytest tests/test_launch_lightning.py --noconftest -q

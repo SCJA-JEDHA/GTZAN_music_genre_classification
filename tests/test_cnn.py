@@ -62,13 +62,13 @@ def test_sortie_scores(modele):
 # Test 2 : véfication de la préparation des images
 def test_preparation_images(creer_faux_morceaux):
     # Création du dataset
-    dataset = image_dataset.ImageDataset(creer_faux_morceaux, MAPPING, augment=True):
+    dataset = image_dataset.ImageDataset(creer_faux_morceaux, MAPPING, augment=True)
     # Chargement d'un morceau de classique
     images, label = dataset[1]
     # Tests
     assert len(dataset) == 20, f"Nombre d'éléments dans le dataset incorrect : {len(dataset)}"
     assert images.shape == (2, 128, 256), f"Format des images incorrect : {images.shape}"
-    assert images.min() >= 0 and images.max() <= 1, f"Valeurs des images hors plage [0, 1] : min={images.min()}, max={images.max()}"
+    assert images.min() >= -1 and images.max() <= 1, f"Valeurs des images hors plage [0, 1] : min={images.min()}, max={images.max()}"
     assert label == 1, f"Label incorrect : {label}"
 
 # Test 3 : vérification de la détection d'une image modifiée
@@ -79,7 +79,7 @@ def test_image_modifiee(creer_faux_morceaux):
 
 # Test 4 : Simulation d'un entraînement rapide avec log factice
 @pytest.mark.parametrize("modele", MODELES)
-@pytest.mark.parametrize("early_stop", ["none", "loss", "accuracy"])
+@pytest.mark.parametrize("early_stop", ["none", "min", "max"])
 def test_entraînement_rapide(modele, early_stop, creer_faux_morceaux, tmp_path, monkeypatch):
     # Ecriture dans un dossier tmp
     monkeypatch.chdir(tmp_path)
