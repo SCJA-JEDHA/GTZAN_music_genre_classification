@@ -20,6 +20,7 @@ permissions:
 concurrency:
   group: musicai-mixed-training
   cancel-in-progress: false
+  queue: max
 
 env:
   AWS_BUCKET: ${{ vars.AWS_BUCKET }}

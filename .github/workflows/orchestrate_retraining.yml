@@ -39,6 +39,7 @@ permissions:
 concurrency:
   group: musicai-mixed-training
   cancel-in-progress: false
+  queue: max
 
 jobs:
   selection:
