@@ -18,6 +18,8 @@ import os
 import io
 from contextlib import redirect_stdout
 import base64
+import time
+import requests
 
 
 # Load environment variables from the .env file (if present)
@@ -151,8 +153,21 @@ class PredictionRequest(BaseModel):
     model_name: str
     list_features: BaseModelList
 
+# Attente de réponse du serveur MLFLOW
+def wait_mlflow():
+    for i in range(40):
+        try:
+            response = requests.get(MLFLOW_TRACKING_URI.rstrip("/") + "/health", timeout=15)
+            if response.status_code == 200:
+                print("MLFlow est prêt")
+                return
+            print(f"Tentative {i + 1} : réponse HTTP {response.status_code}")
+        except requests.exceptions.RequestException as e:
+            print(f"Tentative {i + 1} : {type(e).__name__}")
+        time.sleep(15)
+    raise RuntimeError("Le serveur MLFlow ne répond pas")
 
-# PRODUCTION-MODEL ENDPOISYNCHRONENT #######
+# PRODUCTION-MODEL SYNCHRONE #######
 def s_production_model():
     # Création du client mlflow
     client = mlflow.MlflowClient()
@@ -277,12 +292,15 @@ async def get_model():
 
 # UPDATE-MODEL ENDPOINT
 @app.get("/update-model")
-async def update_model(payload: ItemModel):
+async def update_model():
+    global MODEL_ID, CNN_MODEL
+    NEW_ID = await production_model()
     # On met à jour le modèle cnn avec la dernière version 'production-cnn'
-    MODEL_ID = await production_model()
-    CNN_MODEL = mlflow.pytorch.load_model("models:/" + f"{MODEL_ID}", map_location = "cpu")
-    
-    return "Modèle mis à jour avec succès"
+    if MODEL_ID == NEW_ID:
+        return "Le modèle est déjà à jour."
+    CNN_MODEL = mlflow.pytorch.load_model("models:/" + f"{NEW_ID}", map_location="cpu")
+    MODEL_ID = NEW_ID
+    return "Le modèle a été mis à jour."
 
     
 """@app.post("/predict_f")
@@ -382,6 +400,6 @@ async def predict_cnn(request:Request):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Prediction error: {e}")
 
-
+wait_mlflow()
 MODEL_ID = s_production_model()
 CNN_MODEL = mlflow.pytorch.load_model("models:/" + f"{MODEL_ID}", map_location = "cpu")

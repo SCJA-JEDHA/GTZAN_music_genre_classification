@@ -1,4 +1,4 @@
-name: Réentraînement SVM mixte
+name: OLD Réentraînement SVM mixte
 
 on:
   workflow_dispatch:
