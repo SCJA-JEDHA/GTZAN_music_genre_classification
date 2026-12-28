@@ -214,14 +214,18 @@ def test_incomplete_upload_is_hidden_and_retry_is_idempotent(app, batch_session,
     monkeypatch.setattr(s3_mock, "put_object", fail_spectro)
     with pytest.raises(RuntimeError, match="interruption"):
         app._save_one_tagged_row(s3_mock, row, state.features_user_temp, state.spectro_user)
-    assert etl._list_matching_files(s3_mock, etl.INPUT_PREFIX_FEATURES, etl.FEATURES_FILENAME_RE) == []
+    assert etl._list_matching_files(
+        s3_mock, etl.INPUT_PREFIX_FEATURES, etl.FEATURES_FILENAME_RE, etl._committed_track_ids(s3_mock),
+    ) == []
     feature_key = f"{app.FEATURES_USER_PREFIX}features_track_{TRACK_ID}.csv"
     assert not app._is_committed_csv(s3_mock, feature_key)
 
     monkeypatch.setattr(s3_mock, "put_object", original_put)
     app._save_one_tagged_row(s3_mock, row, state.features_user_temp, state.spectro_user)
     app._save_one_tagged_row(s3_mock, row, state.features_user_temp, state.spectro_user)
-    assert len(etl._list_matching_files(s3_mock, etl.INPUT_PREFIX_FEATURES, etl.FEATURES_FILENAME_RE)) == 1
+    assert len(etl._list_matching_files(
+        s3_mock, etl.INPUT_PREFIX_FEATURES, etl.FEATURES_FILENAME_RE, etl._committed_track_ids(s3_mock),
+    )) == 1
     assert app._is_committed_csv(s3_mock, feature_key)
     saved = pd.read_csv(io.BytesIO(s3_mock.get_object(Bucket=app.BUCKET, Key=feature_key)["Body"].read()))
     assert len(saved) == 1
