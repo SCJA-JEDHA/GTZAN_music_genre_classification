@@ -14,10 +14,10 @@ from torch import nn, optim
 from torch.utils.data import DataLoader
 
 import image_dataset
-from cnn_model import CNN_AudioSpectralV2, CNN_AudioSpectralV3
+from cnn_model import CNN_AudioSpectralV2, CNN_AudioSpectralV3, CNN_AudioSpectralV4
 
 # Modèles testés à MAJ selon les évolutions de training/cnn/cnn_model.py
-MODELES = [CNN_AudioSpectralV2, CNN_AudioSpectralV3]
+MODELES = [CNN_AudioSpectralV2, CNN_AudioSpectralV3, CNN_AudioSpectralV4]
 # Mapping des genres pour tests
 MAPPING = { "jazz": 0, "classical": 1, "country": 2, "disco": 3, "hiphop": 4, 
            "metal": 5, "pop": 6, "reggae": 7, "rock": 8, "blues": 9 }
