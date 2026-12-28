@@ -19,7 +19,7 @@ import sys
 from mlflow.models import infer_signature
 
 # Fichiers de classe : l'architecture du modèle et la préparation d'images
-from cnn_model import CNN_AudioSpectralV2
+from cnn_model import CNN_AudioSpectralV2, CNN_AudioSpectralV3
 from image_dataset import ImageDataset
 #######
 
@@ -319,7 +319,8 @@ if __name__ == "__main__":
     # Dictionnaire des modèles
     # Si on souhaite en ajouter un, on écrit la classe dans cnn_model.py puis on l'ajoute ici
     d_model_version = {
-        "v2" : CNN_AudioSpectralV2(num_classes=NUM_CLASSES)
+        "v2" : CNN_AudioSpectralV2(num_classes=NUM_CLASSES),
+        "v3" : CNN_AudioSpectralV3(num_classes=NUM_CLASSES)
     }
 
     # Lecture du manifeste : la liste des morceaux avec leur partition
