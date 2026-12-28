@@ -41,7 +41,7 @@ def main():
     job = Job.run(
         name=NAME_JOB,
         command=f"cd /app && python -u train_cnn.py {PRESET_CNN}",
-        machine=Machine.A100,
+        machine=Machine.L4,
         cloud_account="gcp-lightning-public-prod",
         image=IMAGE_TRAIN,
         image_credentials="ghcr_pull",
