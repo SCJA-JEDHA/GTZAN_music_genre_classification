@@ -31,28 +31,31 @@ FEATURES_FILENAME_RE = re.compile(r"^features_track_(?P<track_id>[0-9a-f-]{36})\
 SPECTRO_FILENAME_RE = re.compile(r"^spectro_track_(?P<track_id>[0-9a-f-]{36})\.csv$")
 
 
-def _list_matching_files(s3, prefix: str, name_re: re.Pattern) -> list:
-    """Liste les objets sous `prefix` dont le nom matche `name_re` et dont LastModified >= PROCESS_SINCE."""
-    paginator = s3.get_paginator("list_objects_v2")
+def _committed_track_ids(s3) -> set:
+    """Identifiants des morceaux publiés (un marqueur `committed/<track_id>.json` par morceau)."""
+    return {
+        obj["Key"][len(COMMIT_PREFIX):-len(".json")]
+        for obj in _list_objects(s3, COMMIT_PREFIX)
+        if obj["Key"].endswith(".json")
+    }
+
+
+def _list_matching_files(s3, prefix: str, name_re: re.Pattern, committed_ids: set) -> list:
+    """Liste les objets sous `prefix` dont le nom matche `name_re`, dont le morceau est publié et dont LastModified >= PROCESS_SINCE."""
     matches = []
-    for page in paginator.paginate(Bucket=S3_BUCKET, Prefix=prefix):
-        for obj in page.get("Contents", []):
-            filename = obj["Key"].rsplit("/", 1)[-1]
-            match = name_re.fullmatch(filename)
-            if not match:
-                continue
-            if obj["LastModified"] < PROCESS_SINCE:
-                continue
-            try:
-                s3.head_object(Bucket=S3_BUCKET, Key=f"{COMMIT_PREFIX}{match.group('track_id')}.json")
-            except ClientError as e:
-                if e.response["Error"]["Code"] in ("404", "NoSuchKey"):
-                    continue
-                raise
-            matches.append({
-                "key": obj["Key"], "filename": filename,
-                "last_modified": obj["LastModified"], "etag": obj["ETag"],
-            })
+    for obj in _list_objects(s3, prefix):
+        filename = obj["Key"].rsplit("/", 1)[-1]
+        match = name_re.fullmatch(filename)
+        if not match:
+            continue
+        if obj["LastModified"] < PROCESS_SINCE:
+            continue
+        if match.group("track_id") not in committed_ids:
+            continue
+        matches.append({
+            "key": obj["Key"], "filename": filename,
+            "last_modified": obj["LastModified"], "etag": obj["ETag"],
+        })
     return matches
 
 
@@ -85,7 +88,7 @@ def _input_signature(s3):
     ):
         inputs.extend(
             (obj["key"], obj["etag"], obj["last_modified"].isoformat())
-            for obj in _list_matching_files(s3, prefix, pattern)
+            for obj in _list_matching_files(s3, prefix, pattern, track_ids)
         )
     production_enabled = _production_enabled()
     if production_enabled:
@@ -186,7 +189,7 @@ def _run_incremental_concat(input_prefix: str, name_re: re.Pattern, output_key: 
     s3 = boto3.client("s3")
 
     existing_df = _load_existing_output(s3, output_key)
-    all_files = _list_matching_files(s3, input_prefix, name_re)
+    all_files = _list_matching_files(s3, input_prefix, name_re, _committed_track_ids(s3))
     new_files = _filter_unprocessed(all_files, existing_df)
 
     if not new_files:
