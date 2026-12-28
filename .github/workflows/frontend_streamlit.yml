@@ -5,7 +5,7 @@ on:
     branches: [main, dev, record_music_prod ]
     paths:
       - 'apps/frontend/**'
-      - '.github/workflows/**'
+      - '.github/workflows/frontend_streamlit.yml'
       - 'tests/**'
       - 'pytest.ini'
       - 'scripts/prepare_hf_snapshot.py'
