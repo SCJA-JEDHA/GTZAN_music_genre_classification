@@ -30,6 +30,7 @@ MANIFEST_KEY = os.getenv("MANIFEST_KEY")
 PRODUCTION_FEATURES = os.getenv("PRODUCTION_FEATURES")
 MLFLOW_URI = os.getenv("MLFLOW_TRACKING_URI")
 IMAGE = os.getenv("IMAGE")
+PRESET_CNN = os.getenv("PRESET_CNN")
 EPOCHS = int(os.getenv("EPOCHS", "200"))
 CHALLENGER = os.getenv("CHALLENGER") == "true"
 # Dataset GTZAN d'origine sur le S3
@@ -92,7 +93,8 @@ def train_process(
     criterion:nn.CrossEntropyLoss, 
     optimizer:optim.AdamW|optim.Adam, 
     epochs:int=200, 
-    patience:int=7) -> dict:
+    patience:int=7,
+    scheduler=None) -> dict:
 
     d_early_stop = {
 
@@ -192,7 +194,8 @@ def train_process(
         d_history['diff_loss'].append(diff_loss)
                 
         # Step du scheduler : si définit, le scheduler va executer une opération supplémentaire sur le LR en fonction de la surveillance d'entrainement
-        #scheduler.step(val_loss)
+        if scheduler is not None:
+            scheduler.step()
         
         if EARLY_STOP == "min":
             score_to_send = val_loss
@@ -287,6 +290,7 @@ if __name__ == "__main__":
     parser.add_argument("--mlflow_model_name", type=str, default="baseline_cnn_audio_classifier")
     parser.add_argument("--patience", type=int, default=10)
     parser.add_argument("--early_stop", type=str, default="min")
+    parser.add_argument("--scheduler", type=str, default="none")
     args = parser.parse_args()
 
     # Récupération des arguments
@@ -302,9 +306,10 @@ if __name__ == "__main__":
     PATIENCE = args.patience
     MLFLOW_MODEL_NAME = "MGC_images_CNN_challenger" if CHALLENGER else args.mlflow_model_name
     EARLY_STOP = args.early_stop
+    SCHEDULER = args.scheduler
 
     # Arrêt immédiat s'il manque une variable
-    for varname in ["BUCKET", "MANIFEST_KEY", "PRODUCTION_FEATURES", "MLFLOW_TRACKING_URI", "IMAGE", PRESET_CNN]:
+    for varname in ["BUCKET", "MANIFEST_KEY", "PRODUCTION_FEATURES", "MLFLOW_TRACKING_URI", "IMAGE", "PRESET_CNN"]:
         if not os.getenv(varname):
             sys.exit(f"Variable absente : {varname}")
 
@@ -364,6 +369,9 @@ if __name__ == "__main__":
         "AdamW" : optim.AdamW(model_cnn.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
     }
     optimizer = d_optimizer[OPTIMIZER_NAME]
+    d_scheduler = { "none" : None,
+                   "cosine" : optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=N_EPOCHS)}
+    scheduler = d_scheduler[SCHEDULER]
 
     full_dt = datetime.datetime.now()
     soft_dt = full_dt.strftime("%Y%m%d_%H%M%S")
@@ -386,6 +394,7 @@ if __name__ == "__main__":
             "model_version": MODEL_VERSION,
             "random_state": RANDOM_STATE,
             "early_stop": EARLY_STOP,
+            "scheduler": SCHEDULER,
             "gtzan_input": GTZAN_FEATURES,
             "production_input": PRODUCTION_FEATURES
         })
@@ -402,7 +411,8 @@ if __name__ == "__main__":
             criterion=criterion,
             optimizer=optimizer,
             epochs=N_EPOCHS,
-            patience=PATIENCE)
+            patience=PATIENCE,
+            scheduler=SCHEDULER)
 
         # PREDICTIONS ET LOGS MLFLOW
         # Instanciation du meilleur modèle sauvegaré
