@@ -60,7 +60,9 @@ jobs:
 
       - name: Test Docker image
         if: ${{ steps.exists.outputs.exists == 'false' }}
-        run: docker run --rm  "$IMAGE_NAME:$TAG" python -c "import train_cnn"
+        run: |
+          docker run --rm -v "$PWD/tests/test_cnn.py:/app/test_cnn.py" "$IMAGE_NAME:$TAG" \
+            sh -c "pip install -q pytest && python -m pytest test_cnn.py -q"
 
       - name: Push Docker Image
         if: ${{ steps.exists.outputs.exists == 'false' }}
@@ -108,7 +110,10 @@ jobs:
       - name: 3. Installer les outils de lancement
         run: python -m pip install lightning-sdk python-dotenv boto3 "mlflow-skinny==3.5.0"
 
-      - name: 4. Réveiller le serveur MLflow
+      - name: 4. Tester la commande envoyée à LightningAI
+        run: python -m pytest tests/test_launch_lightning.py --noconftest -q
+
+      - name: 5. Réveiller le serveur MLflow
         run: |
           for i in $(seq 1 40); do
             code=$(curl -s -o /dev/null -w '%{http_code}' "${MLFLOW_TRACKING_URI%/}/health" || true)
@@ -119,7 +124,7 @@ jobs:
           echo "Le serveur MLflow ne répond pas"
           exit 1
 
-      - name: 5. Choisir l'image
+      - name: 6. Choisir l'image
         run: |
           if [ "${{ github.event_name }}" != "schedule" ]; then
             echo "IMAGE=${{ needs.image.outputs.image }}" >> "$GITHUB_ENV"
@@ -154,17 +159,17 @@ jobs:
           
           
 
-      - name: 6. Noter la tentative (begin, seulement sur une alerte)
+      - name: 7. Noter la tentative (begin, seulement sur une alerte)
         if: ${{ inputs.monitoring_plan != '' }}
         run: python -m training.monitoring_retraining begin --family cnn --plan "$MONITORING_PLAN"
 
-      - name: 7. Entraîner sur Lightning
+      - name: 8. Entraîner sur Lightning
         run: |
           export MANIFEST_KEY="${MANIFEST#s3://*/}"
           echo "Image : $IMAGE"
           echo "Manifeste : $MANIFEST_KEY"
           python -u scripts/launch_lightning.py --challenger
 
-      - name: 8. Noter que l'alerte est traitée (complete, seulement sur une alerte)
+      - name: 9. Noter que l'alerte est traitée (complete, seulement sur une alerte)
         if: ${{ inputs.monitoring_plan != '' }}
         run: python -m training.monitoring_retraining complete --family cnn --plan "$MONITORING_PLAN"
