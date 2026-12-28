@@ -38,7 +38,7 @@ def main():
     # Lancement du job
     job = Job.run(
         name=NAME_JOB,
-        command="cd /app && python -u train_cnn.py",
+        command="cd /app && python -u train_cnn.py --lr 3e-5",
         machine=Machine.A100,
         cloud_account="gcp-lightning-public-prod",
         image=IMAGE_TRAIN,
@@ -54,8 +54,8 @@ def main():
     str_status = ""
     while str(job.status) not in ["Completed", "Failed", "Stopped", "Deleted"]:
         if str_status != str(job.status):
-            print("Statut : ", job.status)
             str_status = str(job.status)
+            print("Statut : ", job.status)
         time.sleep(10)
     print("Statut : ", job.status)
     print(job.logs())

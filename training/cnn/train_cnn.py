@@ -181,11 +181,8 @@ def train_process(
         diff_loss = val_loss - train_loss
 
         # Enregistrement des métriques d'entrainement dans MLFLOW
-        mlflow.log_metric("train_loss", train_loss, step=epoch)
-        mlflow.log_metric("train_acc", train_acc, step=epoch)
-        mlflow.log_metric("val_loss", val_loss, step=epoch)
-        mlflow.log_metric("val_acc", val_acc, step=epoch)
-        mlflow.log_metric("loss_diff", diff_loss, step=epoch)
+        mlflow.log_metrics({"train_loss": train_loss, "train_acc": train_acc, "val_loss": val_loss,
+                            "val_acc": val_acc, "loss_diff": diff_loss}, step=epoch)
 
         # Enregistrement des métriques d'entrainement dans le dictionnaire
         d_history['loss'].append(train_loss)
