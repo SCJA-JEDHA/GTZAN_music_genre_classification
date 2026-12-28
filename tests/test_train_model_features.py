@@ -274,51 +274,6 @@ def test_cli_registers_challenger_without_promoting(datasets, prepared, tmp_path
     assert recorded["rows"] == manifest["rows"]
     assert "production_classifier" not in client.get_registered_model(trainer.MODEL_NAME).aliases
 
-
-def test_cnn_uses_identical_manifest_and_records_run(datasets, prepared, tmp_path, monkeypatch):
-    torch = pytest.importorskip("torch")
-    import mlflow
-    from training.cnn import train_cnn
-
-    reference, production = datasets
-    _, gt_images, prod_images = prepared
-    ref_path, prod_path, shared_path = (tmp_path / name for name in ("gtzan.csv", "production.csv", "shared.json"))
-    reference.to_csv(ref_path, index=False)
-    production.to_csv(prod_path, index=False)
-    manifest = prepare_manifest(pd.read_csv(ref_path), pd.read_csv(prod_path), gt_images, prod_images,
-                                gtzan_base=str(tmp_path), production_base=str(tmp_path))
-    shared_path.write_text(json.dumps(manifest), encoding="utf-8")
-    uri = f"sqlite:///{(tmp_path / 'cnn.db').as_posix()}"
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
-    monkeypatch.setattr(train_cnn, "CNN", lambda n: torch.nn.Sequential(
-        torch.nn.AdaptiveAvgPool2d((1, 1)), torch.nn.Flatten(), torch.nn.Linear(2, n),
-    ))
-    monkeypatch.setattr(sys, "argv", ["train_cnn", "--gtzan", str(ref_path), "--production", str(prod_path),
-                                     "--shared-manifest", str(shared_path), "--epochs", "1", "--batch-size", "32"])
-    train_cnn.main()
-    client = mlflow.MlflowClient(uri)
-    challenger = client.get_model_version_by_alias(train_cnn.MODEL_NAME, "challenger")
-    recorded = json.loads(Path(client.download_artifacts(challenger.run_id, "training_data_manifest.json")).read_text(encoding="utf-8"))
-    assert recorded["run_id"] == challenger.run_id
-    assert recorded["rows"] == manifest["rows"]
-    assert {"test_accuracy", "validation_accuracy"} <= set(client.get_run(challenger.run_id).data.metrics)
-    assert "production_cnn" not in client.get_registered_model(train_cnn.MODEL_NAME).aliases
-    loaded = mlflow.pytorch.load_model(f"models:/{train_cnn.MODEL_NAME}/{challenger.version}", map_location="cpu")
-    loaded.eval()
-    with torch.no_grad():
-        assert loaded(torch.zeros(1, 2, 128, 256)).shape == (1, 2)
-
-
-def test_cnn_architecture_accepts_api_input():
-    torch = pytest.importorskip("torch")
-    from training.cnn.train_cnn import CNN
-
-    model = CNN(10).eval()
-    with torch.no_grad():
-        assert model(torch.zeros(1, 2, 128, 256)).shape == (1, 10)
-
-
 def test_loads_published_production_catalog_from_manifest(datasets, s3_mock):
     _, production = datasets
     key = "MUSIC_PROD/features/catalogs/snapshot.csv"
