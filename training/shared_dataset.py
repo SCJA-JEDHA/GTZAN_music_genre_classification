@@ -3,14 +3,26 @@
 import hashlib
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 
 import boto3
 import numpy as np
 import pandas as pd
+from botocore.config import Config
 from botocore.exceptions import ClientError
 from PIL import Image, UnidentifiedImageError
 from sklearn.model_selection import train_test_split
+
+
+NB_THREADS = 10  # Nombre d'images téléchargées en même temps
+
+
+@lru_cache(maxsize=1)
+def _s3_client():
+    """Une seule connexion S3, réutilisée pour toutes les images."""
+    return boto3.client("s3", config=Config(max_pool_connections=NB_THREADS))
 
 
 def _read_bytes(location):
@@ -19,7 +31,7 @@ def _read_bytes(location):
 
         bucket, key = _s3_object(location)
         try:
-            return boto3.client("s3").get_object(Bucket=bucket, Key=key)["Body"].read()
+            return _s3_client().get_object(Bucket=bucket, Key=key)["Body"].read()
         except ClientError as exc:
             if exc.response["Error"]["Code"] in {"NoSuchKey", "404", "NotFound"}:
                 raise FileNotFoundError(location) from exc
@@ -110,12 +122,13 @@ def prepare_manifest(reference, production, gtzan_images, production_images, *, 
     prod = _catalog_lookup(production_images, "track_id", {
         "track_id", "session_id", "label", "dedup_status", "harmo_key", "percu_key",
     })
-    for row in rows:
+
+    def ajouter_images(row):
         is_gtzan = row["source"] == "gtzan"
         image = (gtzan if is_gtzan else prod).get(row["filename"] if is_gtzan else row["track_id"])
         if image is None:
             row.update(split="excluded", exclusion_reason="catalogue images : morceau absent")
-            continue
+            return
         for field in (["label"] if is_gtzan else ["label", "session_id", "dedup_status"]):
             expected = row[field] if field != "dedup_status" else production.iloc[row["source_row"]][field]
             if pd.isna(image[field]) or str(image[field]) != str(expected):
@@ -128,8 +141,14 @@ def prepare_manifest(reference, production, gtzan_images, production_images, *, 
             hashes = {kind: _image_hash(location) for kind, location in locations.items()}
         except (FileNotFoundError, ValueError) as exc:
             row.update(split="excluded", exclusion_reason=f"image indisponible ou invalide : {exc}")
-            continue
+            return
         row["images"] = {kind: {"location": locations[kind], "sha256": hashes[kind]} for kind in locations}
+
+    # Les images sont vérifiées 10 morceaux à la fois ; list() fait remonter les erreurs
+    _s3_client()  # Créé avant les threads
+    with ThreadPoolExecutor(NB_THREADS) as pool:
+        list(pool.map(ajouter_images, rows))
+
     included = [row for row in rows if "split" not in row]
     indices = [row["combined_row"] for row in included]
     labels = [row["label"] for row in included]
@@ -216,6 +235,7 @@ def validate_manifest(manifest, reference, production, *, verify_images=True):
     rows = manifest.get("rows")
     if not isinstance(rows, list) or len(rows) != len(expected_rows):
         raise ValueError("Nombre de lignes du manifeste incompatible")
+    images_a_verifier = []
     for expected, row in zip(expected_rows, rows):
         if any(row.get(key) != value for key, value in expected.items()):
             raise ValueError(f"Données ou identité modifiées : ligne {expected['combined_row']}")
@@ -229,8 +249,14 @@ def validate_manifest(manifest, reference, production, *, verify_images=True):
             image = row.get("images", {}).get(kind, {})
             if not image.get("location") or not image.get("sha256"):
                 raise ValueError(f"Image {kind} absente du manifeste")
-            if verify_images and _image_hash(image["location"]) != image["sha256"]:
-                raise ValueError(f"Image modifiée : {image['location']}")
+            images_a_verifier.append(image)
+    if verify_images:
+        _s3_client()  # Créé avant les threads
+        with ThreadPoolExecutor(NB_THREADS) as pool:
+            hashes = pool.map(lambda image: _image_hash(image["location"]), images_a_verifier)
+            for image, empreinte in zip(images_a_verifier, hashes):
+                if empreinte != image["sha256"]:
+                    raise ValueError(f"Image modifiée : {image['location']}")
     for split in ("train", "validation", "test"):
         if {row["label"] for row in rows if row["split"] == split} != set(reference["label"]):
             raise ValueError(f"Partition vide ou genres manquants : {split}")

@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 from dotenv import load_dotenv
 from mlflow import MlflowClient
 from mlflow.models import infer_signature
+from sklearn.inspection import permutation_importance
 from sklearn.metrics import (
     accuracy_score, f1_score, classification_report,
     confusion_matrix, ConfusionMatrixDisplay
@@ -174,6 +175,39 @@ if __name__ == "__main__":
         ax.set_title("Matrice de confusion test")
         # Envoi à MLflow
         mlflow.log_figure(fig, "confusion_matrix_audio_classifier_baseline_TEST.png")
+        plt.close(fig)
+
+        # Permutation importance on the test set (SVC rbf has no native importances)
+        perm = permutation_importance(
+            model,
+            X_test,
+            y_test_enc,
+            scoring="f1_weighted",
+            n_repeats=10,
+            random_state=args.random_state,
+            n_jobs=-1,
+        )
+        importance_df = (
+            pd.DataFrame(
+                {
+                    "feature": X_test.columns,
+                    "importance_mean": perm.importances_mean,
+                    "importance_std": perm.importances_std,
+                }
+            )
+            .sort_values("importance_mean", ascending=False)
+            .reset_index(drop=True)
+        )
+        mlflow.log_text(importance_df.to_csv(index=False), "feature_importance_permutation.csv")
+
+        top = importance_df.head(20).iloc[::-1]
+        fig_imp, ax_imp = plt.subplots(figsize=(8, 8))
+        ax_imp.barh(top["feature"], top["importance_mean"], xerr=top["importance_std"])
+        ax_imp.set_xlabel("Baisse du F1 pondéré après permutation")
+        ax_imp.set_title("Permutation importance (top 20, test)")
+        fig_imp.tight_layout()
+        mlflow.log_figure(fig_imp, "feature_importance_permutation_TOP20.png")
+        plt.close(fig_imp)
 
     print("...Done!")
     print(f"--- Total training time: {time.time() - start_time:.2f} seconds")

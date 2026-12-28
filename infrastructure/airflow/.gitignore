@@ -7,6 +7,9 @@ data/*
 # Environnement
 .env
 
+# Exports de base de données
+*.dump
+
 # Python
 __pycache__/
 *.pyc
