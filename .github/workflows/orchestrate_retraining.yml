@@ -19,6 +19,8 @@ on:
           - '--model_version v2 --lr 1e-5 --early_stop none'
           - '--model_version v3 --lr 3e-4 --early_stop none --scheduler cosine --n_epochs 150'
           - '--model_version v4 --lr 3e-4 --early_stop none --scheduler cosine --n_epochs 150'
+          - '--model_version v4 --lr 1e-4 --early_stop none --scheduler cosine --n_epochs 300'
+          - '--model_version v4 --lr 1e-4 --early_stop none --n_epochs 300'
         default: '--model_version v2 --lr 1e-5 --early_stop none'
         required: true
   push:
