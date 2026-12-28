@@ -17,9 +17,11 @@ def main():
     parser.add_argument("--challenger", action="store_true")
     args = parser.parse_args()
 
+    PRESET_CNN = os.environ.get("PRESET_CNN")
+
     # Variables copiées telles quelles vers la machine Lightning
     lightning_env = {nom: os.environ.get(nom) for nom in [
-        "IMAGE",    "BUCKET", "AWS_DEFAULT_REGION", "MANIFEST_KEY", "PRODUCTION_FEATURES", "MLFLOW_TRACKING_URI"
+        "IMAGE", "BUCKET", "AWS_DEFAULT_REGION", "MANIFEST_KEY", "PRODUCTION_FEATURES", "MLFLOW_TRACKING_URI", "PRESET_CNN"
     ]}
     lightning_secrets = {nom: os.environ.get(nom) for nom in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]}
 
@@ -35,7 +37,7 @@ def main():
         lightning_env["EPOCHS"] = "1"
         lightning_env["CHALLENGER"] = "false"
 
-    PRESET_CNN = os.environ.get("PRESET_CNN")
+    
 
     # Lancement du job
     job = Job.run(

@@ -412,7 +412,8 @@ if __name__ == "__main__":
             optimizer=optimizer,
             epochs=N_EPOCHS,
             patience=PATIENCE,
-            scheduler=SCHEDULER)
+            scheduler=scheduler
+        )
 
         # PREDICTIONS ET LOGS MLFLOW
         # Instanciation du meilleur modèle sauvegaré
