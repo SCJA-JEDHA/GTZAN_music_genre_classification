@@ -92,6 +92,21 @@ jobs:
             docker compose build
           fi
           docker compose up -d --remove-orphans
+          # Compte admin lu dans .env (AIRFLOW_ADMIN_USERNAME / AIRFLOW_ADMIN_PASSWORD / AIRFLOW_ADMIN_EMAIL).
+          # Si le user existe, il est recréé pour appliquer le mot de passe du .env.
+          ADMIN_USER=$(grep '^AIRFLOW_ADMIN_USERNAME=' .env | cut -d= -f2- || true)
+          ADMIN_PASS=$(grep '^AIRFLOW_ADMIN_PASSWORD=' .env | cut -d= -f2- || true)
+          ADMIN_MAIL=$(grep '^AIRFLOW_ADMIN_EMAIL=' .env | cut -d= -f2- || true)
+          if [ -n "$ADMIN_USER" ] && [ -n "$ADMIN_PASS" ]; then
+            USERS=$(docker compose exec -T airflow-webserver airflow users list)
+            if grep -qw -- "$ADMIN_USER" <<< "$USERS"; then
+              docker compose exec -T airflow-webserver airflow users delete --username "$ADMIN_USER"
+            fi
+            docker compose exec -T airflow-webserver airflow users create \
+              --username "$ADMIN_USER" --password "$ADMIN_PASS" \
+              --firstname Admin --lastname Airflow --role Admin \
+              --email "${ADMIN_MAIL:-admin@example.com}"
+          fi
           docker compose exec -T airflow-scheduler airflow dags reserialize
           docker compose ps
           echo "Airflow : https://$AIRFLOW_DOMAIN"
