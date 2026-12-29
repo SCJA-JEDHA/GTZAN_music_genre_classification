@@ -27,7 +27,6 @@ load_dotenv()
 
 # import model : 
 MLFLOW_TRACKING_URI = os.environ["MLFLOW_TRACKING_URI"]
-BACKEND_STORE_URI = os.environ["BACKEND_STORE_URI"]
 REGISTERED_MODEL_NAME = "BEST_cnn_audio_classifier"
 DICT_LABEL = ""
 #DS_PRED = pd.DataFrame("./ds_predictions.csv", encoding = "utf-8")
@@ -404,4 +403,3 @@ async def predict_cnn(request:Request):
 wait_mlflow()
 MODEL_ID = s_production_model()
 CNN_MODEL = mlflow.pytorch.load_model("models:/" + f"{MODEL_ID}", map_location = "cpu")
-print(BACKEND_STORE_URI)
