@@ -145,12 +145,14 @@ jobs:
           version = client.get_model_version_by_alias(champions[0].name, "production_cnn")
 
           image = client.get_run(version.run_id).data.tags.get("image")
+          preset_cnn = image = client.get_run(version.run_id).data.tags.get("preset_cnn")
 
           if not image:
               sys.exit("Le champion n'a pas de tag image dans MLflow")
 
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as sortie:
               sortie.write(f"IMAGE={image}\n")
+              sortie.write(f"PRESET_CNN={preset_cnn}\n")
 
           print("Image du champion :", image)
           PY
