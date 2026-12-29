@@ -23,7 +23,7 @@ jobs:
   # CI, construction de l'image + tests
   check_api_cnn:
     # Permet le CI sur demande PR et en manuel
-    if: github.event_name != 'push'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -34,11 +34,9 @@ jobs:
 
       - name: Vérifier que l'image Docker se construit
         env:
-          BACKEND_STORE_URI: ${{ secrets.BACKEND_STORE_URI }}
         # Ligne if 
         if: github.base_ref != 'dev'     # ligne ajoutée
         run: |
-          echo $BACKEND_STORE_URI
           docker build -t api-cnn-predict apps/api_predict_cnn
           docker run --rm --network none --entrypoint python api-cnn-predict -c "import fastapi, mlflow, torch, torchvision, torchinfo"
 
