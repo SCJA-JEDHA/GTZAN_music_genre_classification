@@ -23,7 +23,7 @@ jobs:
   # CI, construction de l'image + tests
   check_api_cnn:
     # Permet le CI sur demande PR et en manuel
-    if: github.event_name != 'push'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
