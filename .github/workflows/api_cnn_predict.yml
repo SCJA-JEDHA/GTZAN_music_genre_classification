@@ -42,7 +42,7 @@ jobs:
   # CD, déploiement
   sync_api_cnn:
     needs: check_api_cnn
-    
+    if: ${{ !cancelled() && needs.check_api_cnn.result != 'failure' && github.ref == 'refs/heads/main' }}
     
     runs-on: ubuntu-latest
     concurrency:
