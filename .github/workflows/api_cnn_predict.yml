@@ -33,9 +33,12 @@ jobs:
         run: python -m py_compile apps/api_predict_cnn/API_music_predict_image.py
 
       - name: Vérifier que l'image Docker se construit
+        env:
+          BACKEND_STORE_URI: ${{ secrets.BACKEND_STORE_URI }}
         # Ligne if 
         if: github.base_ref != 'dev'     # ligne ajoutée
         run: |
+          echo $BACKEND_STOR_URI
           docker build -t api-cnn-predict apps/api_predict_cnn
           docker run --rm --network none --entrypoint python api-cnn-predict -c "import fastapi, mlflow, torch, torchvision, torchinfo"
 
@@ -59,7 +62,6 @@ jobs:
           HF_TOKEN_CNN: ${{ secrets.HF_TOKEN_CNN }}
           HF_API_SPACE_REPO_CNN: ${{ secrets.HF_API_SPACE_REPO_CNN }}
           HF_API_USER_CNN: ${{ secrets.HF_API_USER_CNN }}
-          BACKEND_STORE_URI: ${{ secrets.BACKEND_STORE_URI }}
         run: |
           cd "$RUNNER_TEMP/hf-api-cnn"
 
