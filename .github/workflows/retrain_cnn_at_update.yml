@@ -148,8 +148,11 @@ jobs:
           image = client.get_run(version.run_id).data.tags.get("image")
           preset_cnn = client.get_run(version.run_id).data.tags.get("preset_cnn")
 
-          if not image:
-              sys.exit("Le champion n'a pas de tag image dans MLflow")
+          # Vérification des tags production_cnn image et preset_cnn
+          if not image or not re.fullmatch(r"ghcr\.io/scja-jedha/gtzan-cnn-train:[0-9a-f]{40}", image):
+              sys.exit(f"Tag image absent ou invalide : {image}")
+          if not preset_cnn or not re.fullmatch(r"[a-zA-Z0-9_ .=-]+", preset_cnn):
+              sys.exit(f"Tag preset_cnn absent ou invalide : {preset_cnn}")
 
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as sortie:
               sortie.write(f"IMAGE={image}\n")
