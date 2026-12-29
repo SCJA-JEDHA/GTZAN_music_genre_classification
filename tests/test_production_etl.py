@@ -51,7 +51,7 @@ def test_etl_quarantines_matches_and_publishes_paired_catalogs(prod_etl, s3_mock
     s3_mock.put_object(Bucket=bucket, Key=f"{prod_etl.GTZAN_PREFIX}rock/reference.wav", Body=b"reference")
     monkeypatch.setattr(
         prod_etl, "_matches",
-        lambda s3, bucket, record, refs, directory, query: (
+        lambda s3, bucket, record, refs, directory, query, memo=None: (
             [{"key": "reference", "kind": "gtzan", "estimated_seconds": 15.0}]
             if record["track_id"] == SECOND else []
         ),
@@ -234,6 +234,27 @@ def test_fingerprint_cache_is_invalidated_by_tool_version(prod_etl, s3_mock, mon
     monkeypatch.setattr(fingerprint, "fingerprint_version", lambda executable: "v2")
     prod_etl._cached_fingerprint(s3_mock, "test-bucket", ref, tmp_path, tmp_path / "track.wav")
     assert len(calls) == 2
+
+
+def test_fingerprint_memo_reads_cache_once_per_run(prod_etl, s3_mock, monkeypatch, tmp_path):
+    fingerprint = importlib.import_module("musicai_fingerprint")
+    monkeypatch.setattr(fingerprint, "fingerprint_version", lambda executable: "v1")
+    monkeypatch.setattr(
+        fingerprint, "fingerprint_file",
+        lambda path, *, diagnostics: np.array([7], dtype=np.uint32),
+    )
+    ref = {"key": "track.wav", "etag": "etag"}
+    prod_etl._cached_fingerprint(s3_mock, "test-bucket", ref, tmp_path, tmp_path / "track.wav")
+    reads = []
+    original_get = s3_mock.get_object
+    monkeypatch.setattr(s3_mock, "get_object", lambda **kwargs: reads.append(kwargs["Key"]) or original_get(**kwargs))
+    memo = {}
+    for _ in range(3):
+        result = prod_etl._cached_fingerprint(
+            s3_mock, "test-bucket", ref, tmp_path, tmp_path / "track.wav", memo,
+        )
+    assert list(result) == [7]
+    assert len(reads) == 1
 
 
 def test_fingerprint_failure_logs_s3_key_and_preserves_error(prod_etl, s3_mock, monkeypatch, tmp_path, caplog):

@@ -8,12 +8,15 @@ on:
       - "apps/frontend/audio_pipeline.py"
       - "apps/frontend/musicai_catalog.py"
       - ".github/workflows/deploy_airflow_vps.yml"
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - "infrastructure/airflow/**"
+      - ".github/workflows/deploy_airflow_vps.yml"
   workflow_dispatch:
-    inputs:
-      rebuild:
-        description: "Reconstruire l'image Docker"
-        type: boolean
-        default: false
+
+permissions:
+  contents: read
 
 concurrency:
   group: deploy-airflow-vps
@@ -21,9 +24,38 @@ concurrency:
 
 env:
   REMOTE_DIR: musicai
+  IMAGE_NAME: ghcr.io/scja-jedha/musicai-airflow
 
 jobs:
+  build-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: infrastructure/airflow
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+
   deploy:
+    if: github.event_name != 'pull_request'
+    needs: build-image
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -69,14 +101,20 @@ jobs:
         run: |
           printf '%s\n' "$AIRFLOW_ENV" | ssh vps "umask 077 && cat > ~/$REMOTE_DIR/infrastructure/airflow/.env"
 
+      - name: Login GHCR on VPS
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | ssh vps "docker login ghcr.io -u ${{ github.actor }} --password-stdin"
+
       - name: Restart Airflow
         env:
-          REBUILD: ${{ inputs.rebuild }}
+          IMAGE_REF: ${{ env.IMAGE_NAME }}@${{ needs.build-image.outputs.digest }}
           HOST: ${{ secrets.VPS_HOST }}
           DOMAIN: ${{ vars.AIRFLOW_DOMAIN }}
         run: |
           DOMAIN="${DOMAIN:-$(echo "$HOST" | tr . -).sslip.io}"
-          ssh vps "REBUILD=$REBUILD REMOTE_DIR=$REMOTE_DIR AIRFLOW_DOMAIN=$DOMAIN bash -s" <<'EOF'
+          ssh vps "IMAGE_REF=$IMAGE_REF REMOTE_DIR=$REMOTE_DIR AIRFLOW_DOMAIN=$DOMAIN bash -s" <<'EOF'
           set -euo pipefail
           cd ~/$REMOTE_DIR/infrastructure/airflow
           export COMPOSE_FILE=docker-compose.yaml:docker-compose.caddy.yml
@@ -88,10 +126,26 @@ jobs:
           mkdir -p "$LOCALAPPDATA/MusicAI" logs config plugins dags
           cp /etc/ssl/certs/ca-certificates.crt "$LOCALAPPDATA/MusicAI/ca-bundle.pem"
           grep -q '^AIRFLOW_UID=' .env || echo "AIRFLOW_UID=$(id -u)" >> .env
-          if [ "$REBUILD" = "true" ] || ! docker image inspect musicai-airflow:2.10.4 >/dev/null 2>&1; then
-            docker compose build
+          # Image figée par digest, construite par la CI et poussée sur GHCR.
+          sed -i '/^AIRFLOW_IMAGE_NAME=/d' .env
+          echo "AIRFLOW_IMAGE_NAME=$IMAGE_REF" >> .env
+          docker pull "$IMAGE_REF"
+          docker compose up -d --no-build --remove-orphans
+          # Compte admin lu dans .env (AIRFLOW_ADMIN_USERNAME / AIRFLOW_ADMIN_PASSWORD / AIRFLOW_ADMIN_EMAIL).
+          # Si le user existe, il est recréé pour appliquer le mot de passe du .env.
+          ADMIN_USER=$(grep '^AIRFLOW_ADMIN_USERNAME=' .env | cut -d= -f2- || true)
+          ADMIN_PASS=$(grep '^AIRFLOW_ADMIN_PASSWORD=' .env | cut -d= -f2- || true)
+          ADMIN_MAIL=$(grep '^AIRFLOW_ADMIN_EMAIL=' .env | cut -d= -f2- || true)
+          if [ -n "$ADMIN_USER" ] && [ -n "$ADMIN_PASS" ]; then
+            USERS=$(docker compose exec -T airflow-webserver airflow users list)
+            if grep -qw -- "$ADMIN_USER" <<< "$USERS"; then
+              docker compose exec -T airflow-webserver airflow users delete --username "$ADMIN_USER"
+            fi
+            docker compose exec -T airflow-webserver airflow users create \
+              --username "$ADMIN_USER" --password "$ADMIN_PASS" \
+              --firstname Admin --lastname Airflow --role Admin \
+              --email "${ADMIN_MAIL:-admin@example.com}"
           fi
-          docker compose up -d --remove-orphans
           docker compose exec -T airflow-scheduler airflow dags reserialize
           docker compose ps
           echo "Airflow : https://$AIRFLOW_DOMAIN"
