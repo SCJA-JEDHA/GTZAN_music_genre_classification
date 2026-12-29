@@ -41,7 +41,7 @@ jobs:
 
   # CD, déploiement
   sync_api_cnn:
-    needs: check_api_cnn
+
     
     runs-on: ubuntu-latest
     concurrency:
