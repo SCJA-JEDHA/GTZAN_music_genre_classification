@@ -33,7 +33,6 @@ jobs:
         run: python -m py_compile apps/api_predict_cnn/API_music_predict_image.py
 
       - name: Vérifier que l'image Docker se construit
-        env:
         # Ligne if 
         if: github.base_ref != 'dev'     # ligne ajoutée
         run: |
