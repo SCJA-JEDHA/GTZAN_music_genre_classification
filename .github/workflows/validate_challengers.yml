@@ -12,13 +12,22 @@ on:
         description: 'Promouvoir après validation (approbation manuelle requise)'
         type: boolean
         default: false
+  
+  workflow_call:
+    inputs:
+      family:
+        type: string
+        required: true
+      promote:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 # Même groupe que les réentraînements : pas de validation pendant qu'un challenger change
 concurrency:
-  group: musicai-mixed-training
+  group: ${{ github.workflow == 'Validation des challengers' && 'musicai-mixed-training' || inputs.family }}
   cancel-in-progress: false
   queue: max
 

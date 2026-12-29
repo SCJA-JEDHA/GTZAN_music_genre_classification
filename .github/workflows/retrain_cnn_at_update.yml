@@ -133,6 +133,7 @@ jobs:
             python - <<'PY'
 
           import os
+          import re
           import sys
           from mlflow import MlflowClient
 
@@ -145,7 +146,7 @@ jobs:
           version = client.get_model_version_by_alias(champions[0].name, "production_cnn")
 
           image = client.get_run(version.run_id).data.tags.get("image")
-          preset_cnn = image = client.get_run(version.run_id).data.tags.get("preset_cnn")
+          preset_cnn = client.get_run(version.run_id).data.tags.get("preset_cnn")
 
           if not image:
               sys.exit("Le champion n'a pas de tag image dans MLflow")

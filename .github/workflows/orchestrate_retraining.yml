@@ -241,3 +241,19 @@ jobs:
       manifest: ${{ needs.prepare.outputs.manifest }}
       monitoring_plan: ${{ needs.selection.outputs.plan }}
     secrets: inherit
+
+  validate_svm:
+    needs: retrain_svm
+    if: ${{ !cancelled() && needs.retrain_svm.result == 'success' }}
+    uses: ./.github/workflows/validate_challengers.yml
+    with:
+      family: svm
+    secrets: inherit
+
+  validate_cnn:
+    needs: retrain_cnn
+    if: ${{ !cancelled() && needs.retrain_cnn.result == 'success' && (github.event_name != 'push' || contains(github.event.head_commit.message, '[train]')) }}
+    uses: ./.github/workflows/validate_challengers.yml
+    with:
+      family: cnn
+    secrets: inherit
