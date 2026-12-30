@@ -1,0 +1,68 @@
+name: Gestion des espaces
+
+on:
+  workflow_dispatch:
+    inputs:
+      espace:
+        description: Quel espace à gérer
+        type: choice
+        default: mlflow
+        options: [mlflow, streamlit, api_features, api_cnn, all]
+      action:
+        description: Action
+        type: choice
+        default: status
+        options: [status, restart, pause]
+
+jobs:
+  manage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Installer HF Hub
+        run: pip install huggingface_hub
+
+      - name: Piloter le(s) space(s)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          API_FEAT: ${{ secrets.HF_API_SPACE_REPO }}
+          MLFLOW: ${{ secrets.HF_MLFLOW_SPACE_REPO }}
+          STREAMLIT: ${{ secrets.HF_STREAMLIT_SPACE_REPO }}
+
+          HF_TOKEN_CNN: ${{ secrets.HF_TOKEN_CNN }}
+          API_CNN: ${{ secrets.HF_API_SPACE_REPO_CNN }}
+
+          SPACE: ${{ github.event.inputs.espace }}
+          ACTION: ${{ github.event.inputs.action }}
+
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          # dict d'utilisatio ndes options
+          spaces = {
+              "mlflow":       (os.environ["HF_TOKEN"], os.environ.get("MLFLOW", "")),
+              "streamlit":    (os.environ["HF_TOKEN"], os.environ.get("STREAMLIT", "")),
+              "api_features": (os.environ["HF_TOKEN"], os.environ.get("API_FEAT", "")),
+              "api_cnn":      (os.environ["HF_TOKEN_CNN"], os.environ.get("API_CNN", ""))
+          }
+
+          choice  = os.environ.get("SPACE", "mlflow")
+          action = os.environ.get("ACTION", "status")
+          target = list(spaces) if choice == "all" else [choice]
+
+          for t in target:
+
+              token, repo = spaces[t]
+
+              if not repo:
+                  print(f"[{t}] non configuré (secret repo vide) -> ignoré")
+                  continue
+              api = HfApi(token=token)
+              if action == "pause":
+                  api.pause_space(repo_id=repo)
+              elif action == "restart":
+                  api.restart_space(repo_id=repo)
+              rt = api.get_space_runtime(repo_id=repo)
+              print(f"[{t}] action={action} -> stage={rt.stage} hardware={rt.hardware}")
+          PY
