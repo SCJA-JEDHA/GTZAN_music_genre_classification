@@ -9,10 +9,10 @@ on:
         default: mlflow
         options: [mlflow, streamlit, api_features, api_cnn, all]
       action:
-        description: Action
+        description: Action (select mlflow for update_secrets)
         type: choice
         default: status
-        options: [status, restart, pause]
+        options: [status, restart, pause, update_secrets]
 
 jobs:
   manage:
@@ -34,6 +34,11 @@ jobs:
           SPACE: ${{ github.event.inputs.espace }}
           ACTION: ${{ github.event.inputs.action }}
 
+          MLFLOW_ADMIN_USERNAME: ${{  secrets.MLFLOW_ADMIN_USERNAME }}
+          MLFLOW_ADMIN_PASSWORD: ${{  secrets.MLFLOW_ADMIN_PASSWORD }}
+          BACKEND_STORE_URI: ${{ secrets.BACKEND_STORE_URI }}
+          MLFLOW_FLASK_SERVER_SECRET_KEY: ${{ secrets.MLFLOW_FLASK_SERVER_SECRET_KEY }}
+
         run: |
           python - <<'PY'
           import os
@@ -46,6 +51,14 @@ jobs:
               "api_features": (os.environ["HF_TOKEN"], os.environ.get("API_FEAT", "")),
               "api_cnn":      (os.environ["HF_TOKEN_CNN"], os.environ.get("API_CNN", ""))
           }
+
+          # dict secrets et valeurs
+          l_secrets = [
+            "MLFLOW_ADMIN_USERNAME",
+            "MLFLOW_ADMIN_PASSWORD",
+            "BACKEND_STORE_URI",
+            "MLFLOW_FLASK_SERVER_SECRET_KEY"
+          ]
 
           choice  = os.environ.get("SPACE", "mlflow")
           action = os.environ.get("ACTION", "status")
@@ -63,6 +76,11 @@ jobs:
                   api.pause_space(repo_id=repo)
               elif action == "restart":
                   api.restart_space(repo_id=repo)
+              elif action == "update_secrets" and t == "mlflow":
+                tmp_token, tmp_repo = spaces["mlflow"]
+                api = HfApi(token=tmp_token)
+                for s_name in l_secrets:
+                  api.add_space_secret(repo_id=tmp_repo, key=s_name, value=os.environ[s_name])
               rt = api.get_space_runtime(repo_id=repo)
               print(f"[{t}] action={action} -> stage={rt.stage} hardware={rt.hardware}")
           PY
