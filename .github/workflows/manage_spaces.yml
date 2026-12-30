@@ -39,6 +39,9 @@ jobs:
           BACKEND_STORE_URI: ${{ secrets.BACKEND_STORE_URI }}
           MLFLOW_FLASK_SERVER_SECRET_KEY: ${{ secrets.MLFLOW_FLASK_SERVER_SECRET_KEY }}
 
+          MLFLOW_TRACKING_USERNAME: ${{ secrets.MLFLOW_TRACKING_USERNAME }}
+          MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
+
         run: |
           python - <<'PY'
           import os
@@ -52,13 +55,19 @@ jobs:
               "api_cnn":      (os.environ["HF_TOKEN_CNN"], os.environ.get("API_CNN", ""))
           }
 
+          # list secrets et valeurs toutes api
+          tracking = ["MLFLOW_TRACKING_USERNAME", "MLFLOW_TRACKING_PASSWORD"]
+
           # dict secrets et valeurs
-          l_secrets = [
-            "MLFLOW_ADMIN_USERNAME",
-            "MLFLOW_ADMIN_PASSWORD",
-            "BACKEND_STORE_URI",
-            "MLFLOW_FLASK_SERVER_SECRET_KEY"
-          ]
+          d_secrets = {
+            "mlflow": ["MLFLOW_ADMIN_USERNAME",
+                        "MLFLOW_ADMIN_PASSWORD",
+                        "BACKEND_STORE_URI",
+                        "MLFLOW_FLASK_SERVER_SECRET_KEY"],
+            "streamlit": tracking,
+            "api_features": tracking,
+            "api_cnn": tracking
+          }
 
           choice  = os.environ.get("SPACE", "mlflow")
           action = os.environ.get("ACTION", "status")
@@ -71,16 +80,23 @@ jobs:
               if not repo:
                   print(f"[{t}] non configuré (secret repo vide) -> ignoré")
                   continue
+
               api = HfApi(token=token)
+
               if action == "pause":
                   api.pause_space(repo_id=repo)
+
               elif action == "restart":
                   api.restart_space(repo_id=repo)
-              elif action == "update_secrets" and t == "mlflow":
-                tmp_token, tmp_repo = spaces["mlflow"]
-                api = HfApi(token=tmp_token)
-                for s_name in l_secrets:
-                  api.add_space_secret(repo_id=tmp_repo, key=s_name, value=os.environ[s_name])
+
+              elif action == "update_secrets":
+                  for s_name in d_secrets[t]:
+                      if not os.environ.get(s_name):
+                          raise ValueError(f"Secret GitHub manquant : {s_name}")
+                  for s_name in d_secrets[t]:
+                      api.add_space_secret(repo_id=repo, key=s_name, value=os.environ[s_name])
+                      print(f"[{t}] secret {s_name} envoyé")
+
               rt = api.get_space_runtime(repo_id=repo)
               print(f"[{t}] action={action} -> stage={rt.stage} hardware={rt.hardware}")
           PY
