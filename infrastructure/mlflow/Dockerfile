@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir -r /dependencies/requirements.txt
 
 COPY write_auth_config.py /home/app/write_auth_config.py
 ENV MLFLOW_AUTH_CONFIG_PATH=/tmp/basic_auth.ini
+ENV MLFLOW_SERVER_CORS_ALLOWED_ORIGINS=https://cyrilbrg-mlflow-music.hf.space
 
 ENV PORT=7860
 EXPOSE 7860
