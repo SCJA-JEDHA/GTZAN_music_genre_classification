@@ -22,6 +22,8 @@ def main():
         "IMAGE",    "BUCKET", "AWS_DEFAULT_REGION", "MANIFEST_KEY", "PRODUCTION_FEATURES", "MLFLOW_TRACKING_URI"
     ]}
     lightning_secrets = {nom: os.environ.get(nom) for nom in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]}
+    lightning_secrets["MLFLOW_TRACKING_USERNAME"] = os.environ.get("MLFLOW_TRACKING_USERNAME")
+    lightning_secrets["MLFLOW_TRACKING_PASSWORD"] = os.environ.get("MLFLOW_TRACKING_PASSWORD")
 
     LIGHTNING_TEAMSPACE = os.environ.get("LIGHTNING_TEAMSPACE")
     IMAGE_TRAIN = os.environ.get("IMAGE")
