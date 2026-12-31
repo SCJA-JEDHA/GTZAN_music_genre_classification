@@ -1,18 +1,22 @@
 name: Sync API CNN predict vers HF Space
 
 on:
-  # CI : déclenchement lors d'une demande de PR vers main, construction de l'image + tests
+  # CI : lors d'une PR vers dev ou main
   pull_request:
     branches: [dev, main]
     paths:
       - 'apps/api_predict_cnn/**'
       - '.github/workflows/api_cnn_predict.yml'
+      - 'scripts/prepare_hf_snapshot.py'
+      - 'tests/test_api_cnn.py'
   # CD : déploiement après le push consécutif à la validation de ladite PR
   push:
     branches: [main]
     paths:
       - 'apps/api_predict_cnn/**'
       - '.github/workflows/api_cnn_predict.yml'
+      - 'scripts/prepare_hf_snapshot.py'
+
   # Lancement manuel
   workflow_dispatch:
 
@@ -33,12 +37,15 @@ jobs:
         run: python -m py_compile apps/api_predict_cnn/API_music_predict_image.py
 
       - name: Vérifier que l'image Docker se construit
-        # Ligne if 
-        if: github.base_ref != 'dev'     # ligne ajoutée
         run: |
           docker build -t api-cnn-predict apps/api_predict_cnn
           docker run --rm --network none --entrypoint python api-cnn-predict -c "import fastapi, mlflow, torch, torchvision, torchinfo"
 
+      - name: Tester l'API construite dans l'image
+        run: |
+          docker run --rm -v "$PWD/tests/test_api_cnn.py:/test_api_cnn.py" api-cnn-predict \
+            sh -c "pip install -q pytest && python -m pytest test_api_cnn.py -q"
+            
   # CD, déploiement
   sync_api_cnn:
     needs: check_api_cnn
@@ -70,3 +77,38 @@ jobs:
 
           git remote add hf-space "https://${HF_API_USER_CNN}:${HF_TOKEN_CNN}@huggingface.co/spaces/${HF_API_SPACE_REPO_CNN}"
           git push hf-space main --force
+
+      - name: Vérification de la nouvelle versiond
+        env:
+          SPACE: ${{ secrets.HF_API_SPACE_REPO_CNN }}
+          HF_TOKEN_CNN: ${{ secrets.HF_TOKEN_CNN }}
+          API_URL: https://dareindodo-api-dl-predict.hf.space
+        run: |
+          pip install huggingface_hub requests
+          export SHA=$(git -C "$RUNNER_TEMP/hf-api-cnn" rev-parse HEAD)
+
+          python - <<'PY'
+          import os
+          import sys
+          import time
+          import requests
+          from huggingface_hub import HfApi
+
+          api = HfApi(token=os.environ["HF_TOKEN_CNN"])
+
+          for i in range(60):
+              rt = api.get_space_runtime(repo_id=os.environ["SPACE"])
+              version = rt.raw.get("sha")
+              print(f"tentative {i + 1} : {rt.stage} {version}")
+
+              # la nouvelle version tourne : on interroge l'API
+              if rt.stage == "RUNNING" and version == os.environ["SHA"]:
+                  reponse = requests.get(os.environ["API_URL"] + "/production-model", timeout=30)
+                  if reponse.status_code == 200:
+                      print("Modèle en production :", reponse.text)
+                      sys.exit(0)
+
+              time.sleep(15)
+
+          sys.exit("La nouvelle version ne répond pas")
+          PY
